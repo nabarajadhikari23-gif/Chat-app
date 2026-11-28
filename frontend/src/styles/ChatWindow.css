@@ -1,0 +1,56 @@
+.chat-window { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+
+.chat-header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.8rem 1rem;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.chat-header-info { display: flex; flex-direction: column; }
+.chat-header-name { font-weight: 700; }
+.chat-header-status { font-size: 0.85rem; color: var(--muted); }
+.chat-header-status.online { color: #1e9e57; }
+
+/* The back arrow only appears on phones */
+.back-btn {
+  display: none;
+  border: 0;
+  background: transparent;
+  font-size: 1.4rem;
+  padding: 0.2rem 0.5rem;
+  color: var(--ink);
+}
+@media (max-width: 768px) { .back-btn { display: block; } }
+
+.chat-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.chat-state { margin: auto; display: grid; place-items: center; color: var(--muted); text-align: center; }
+
+/* Animated "typing" dots */
+.typing-bubble {
+  align-self: flex-start;
+  display: flex;
+  gap: 4px;
+  padding: 0.7rem 0.9rem;
+  background: var(--received);
+  border-radius: var(--radius);
+  border-bottom-left-radius: 4px;
+}
+.typing-bubble span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  animation: blink 1.2s infinite;
+}
+.typing-bubble span:nth-child(2) { animation-delay: 0.2s; }
+.typing-bubble span:nth-child(3) { animation-delay: 0.4s; }
+@keyframes blink { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }

@@ -1,0 +1,40 @@
+/* Shared by Login, Signup and ForgotPassword */
+.auth-page {
+  min-height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 1.5rem;
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 420px;
+  background: var(--panel);
+  border-radius: 20px;
+  padding: 2rem;
+  box-shadow: 0 10px 40px rgba(23, 33, 31, 0.1);
+  display: flex;
+  flex-direction: column;
+}
+
+.auth-card h1 { margin: 0 0 0.25rem; font-size: 1.6rem; }
+.auth-sub { margin: 0 0 1.25rem; color: var(--muted); }
+
+.auth-card label { margin: 0.8rem 0 0.3rem; font-size: 0.9rem; font-weight: 600; }
+.auth-card input {
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fbfcfc;
+}
+.auth-card input:focus { border-color: var(--brand); outline: none; box-shadow: 0 0 0 3px rgba(31, 122, 109, 0.18); }
+.auth-card input.invalid { border-color: var(--danger); }
+
+.field-error { color: var(--danger); font-size: 0.85rem; margin-top: 0.3rem; }
+.field-hint { color: var(--muted); font-size: 0.85rem; margin-top: 0.3rem; }
+
+.auth-forgot { align-self: flex-end; margin: 0.6rem 0 1rem; font-size: 0.9rem; }
+.auth-card .btn-primary { margin-top: 1.2rem; }
+.auth-forgot + .btn-primary { margin-top: 0; }
+
+.auth-switch { text-align: center; margin: 1.25rem 0 0; color: var(--muted); font-size: 0.95rem; }
