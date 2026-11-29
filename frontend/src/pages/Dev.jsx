@@ -60,6 +60,7 @@ export default function Dev() {
 
   const [status, setStatus] = useState('checking');
   const [denied, setDenied] = useState('');
+  const [deniedCode, setDeniedCode] = useState('');
   const [tab, setTab] = useState('overview');
 
   const [overview, setOverview] = useState(null);
@@ -105,6 +106,7 @@ export default function Dev() {
       .catch((err) => {
         if (!alive) return;
         setDenied(getErrorMessage(err, 'This console is not available.'));
+        setDeniedCode(err.response?.data?.code || '');
         setStatus('denied');
       });
     return () => {
@@ -353,9 +355,23 @@ export default function Dev() {
           <h1>Developer console is locked</h1>
           <p>{denied}</p>
           <p className="dev-denied-help">
-            Add your account email to <code>ADMIN_EMAILS</code> in the backend environment, then restart the
-            server. With Docker, put it in the project <code>.env</code> and run{' '}
-            <code>docker compose up -d</code>.
+            {deniedCode === 'ADMIN_NOT_CONFIGURED' ? (
+              <>
+                The server has no <code>ADMIN_EMAILS</code> value at all, so the console is locked for
+                everyone. Add your signup email to it, then restart: with Docker it lives in the project{' '}
+                <code>.env</code> and you run <code>docker compose up -d</code>; when the backend runs
+                directly it lives in <code>backend/.env</code>.
+              </>
+            ) : (
+              <>
+                You are signed in as <code>{user?.email || 'this account'}</code>, and that exact address has
+                to be in the server's <code>ADMIN_EMAILS</code> list. Fix the spelling or spacing, then
+                restart the backend so it reloads the file.
+              </>
+            )}
+          </p>
+          <p className="dev-denied-help">
+            One command does all of it: <code>npm run admin -- your@gmail.com</code>
           </p>
           {user?.email && (
             <div className="dev-denied-mail">

@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import './config/env.js';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
@@ -115,7 +115,9 @@ app.use((err, req, res, next) => {
 
 initSocket(server, allowedOrigins);
 
-const PORT = process.env.PORT || 5000;
+// Number() guards against a stray empty/"0" PORT, which would silently bind a
+// random port and leave the app unreachable.
+const PORT = Number(process.env.PORT) || 5000;
 
 connectDB().then(() => {
   server.listen(PORT, () => console.log(`Server running on port ${PORT}`));

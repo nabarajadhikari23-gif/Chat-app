@@ -135,10 +135,18 @@ deployment with one environment variable:
 ADMIN_EMAILS=you@example.com,teammate@example.com
 ```
 
-Sign up normally first, add that same email to `ADMIN_EMAILS`, restart the backend
-(`docker compose up -d` reads it from the root `.env`), and a **Developer console** link
-appears at the bottom of the Settings sidebar. Signed-in accounts whose email is not in
-the list get a 403 from `/api/admin`, whatever the UI does — the middleware is the gate.
+Sign up normally first, then set the same address from the project root:
+
+```
+npm run admin -- you@gmail.com
+```
+
+The script fills in any missing secrets beside it, writes `ADMIN_EMAILS` to both the root
+`.env` (used by Docker) and `backend/.env` (used by a local backend), and prints the one
+restart command left. Afterwards a **Developer console** link appears at the bottom of the
+Settings sidebar, and `/dev` opens directly. Signed-in accounts whose email is not in the
+list get a 403 from `/api/admin`, whatever the UI does — the middleware is the gate, and it
+re-reads `ADMIN_EMAILS` on every request, so only a restart is needed after an edit.
 
 What it can do:
 
