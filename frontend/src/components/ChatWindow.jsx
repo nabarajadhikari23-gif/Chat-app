@@ -53,6 +53,15 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
   const typingTimer = useRef(null);
   const menuRef = useRef(null);
 
+  // Refs keep live updates from tearing down listeners or refetching the thread
+  const socketRef = useRef(socket);
+  const latest = useRef({});
+  const loadedRef = useRef(false);
+  const stickToBottom = useRef(true);
+  const suppressAutoScroll = useRef(false);
+  socketRef.current = socket;
+  latest.current = { toast, onBack, onConversationChanged };
+
   const peerId = peer?._id;
   const isOnline = onlineUsers.has(peerId) || userStatus[peerId]?.isOnline;
   const liveLastSeen = userStatus[peerId]?.lastSeen || peer?.lastSeen;
@@ -60,7 +69,8 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
   const composerDisabled = ['blocked_by_me', 'blocked_me', 'declined_by_them', 'declined_by_me'].includes(requestState);
 
   const loadMessages = useCallback(async () => {
-    setLoading(true);
+    // Only the first open of a thread shows the loader; later syncs stay invisible
+    if (!loadedRef.current) setLoading(true);
     try {
       const { data } = await api.get(`/messages/${peerId}`);
       setMessages(data.messages);
@@ -68,14 +78,15 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
       setPeer((prev) => ({ ...prev, ...data.peer }));
       setRequestState(data.request.state);
       setRequestId(data.request.id || null);
-      if (socket) socket.emit('mark_read', { from: peerId });
+      loadedRef.current = true;
+      socketRef.current?.emit('mark_read', { from: peerId });
     } catch (err) {
-      toast(getErrorMessage(err, 'Could not open this conversation'));
-      onBack();
+      latest.current.toast?.(getErrorMessage(err, 'Could not open this conversation'));
+      if (!loadedRef.current) latest.current.onBack?.();
     } finally {
       setLoading(false);
     }
-  }, [peerId, socket, toast, onBack]);
+  }, [peerId]);
 
   useEffect(() => {
     loadMessages();
@@ -128,18 +139,18 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
 
     const onAccepted = () => {
       setRequestState('accepted');
-      onConversationChanged?.();
+      latest.current.onConversationChanged?.();
     };
 
     const onDeclined = () => {
       setRequestState('declined_by_them');
-      onConversationChanged?.();
+      latest.current.onConversationChanged?.();
     };
 
     const onContactRemoved = ({ by }) => {
       if (String(by) !== String(peerId)) return;
       setRequestState('declined_by_them');
-      onConversationChanged?.();
+      latest.current.onConversationChanged?.();
     };
 
     socket.on('newMessage', onNewMessage);
@@ -168,7 +179,7 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
       socket.off('contact:removed', onContactRemoved);
       clearTimeout(typingTimer.current);
     };
-  }, [socket, peerId, onConversationChanged]);
+  }, [socket, peerId]);
 
   useEffect(() => {
     if (!menuOpen) return undefined;
@@ -179,9 +190,14 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
     return () => document.removeEventListener('mousedown', onDown);
   }, [menuOpen]);
 
-  // Jump to the newest message, but not when an older page was prepended
+  // Jump to the newest message, but never yank the view while reading history
   useEffect(() => {
     if (loading) return;
+    if (suppressAutoScroll.current) {
+      suppressAutoScroll.current = false;
+      return;
+    }
+    if (!stickToBottom.current) return;
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages.length, typing, loading]);
 
@@ -190,6 +206,7 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
       const payload = { text };
       if (replyingTo) payload.replyTo = replyingTo._id;
       const { data } = await api.post(`/messages/send/${peerId}`, payload);
+      stickToBottom.current = true;
       setMessages((prev) => appendOnce(prev, data.message));
       setRequestState(data.requestState);
       setReplyingTo(null);
@@ -212,6 +229,7 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
       };
       if (replyingTo) payload.replyTo = replyingTo._id;
       const { data } = await api.post(`/messages/send/${peerId}`, payload);
+      stickToBottom.current = true;
       setMessages((prev) => appendOnce(prev, data.message));
       setRequestState(data.requestState);
       setReplyingTo(null);
@@ -316,6 +334,7 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
       const { data } = await api.get(`/messages/${peerId}`, {
         params: { before: messages[0].createdAt },
       });
+      suppressAutoScroll.current = true;
       setMessages((prev) => [...data.messages, ...prev]);
       setHasMore(data.hasMore);
       requestAnimationFrame(() => {
@@ -424,7 +443,14 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
         </div>
       )}
 
-      <div className="chat-scroll" ref={scrollRef}>
+      <div
+        className="chat-scroll"
+        ref={scrollRef}
+        onScroll={(event) => {
+          const el = event.currentTarget;
+          stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+        }}
+      >
         {hasMore && (
           <div className="load-more">
             <button className="btn btn-ghost btn-sm" onClick={loadOlder} disabled={loadingMore}>

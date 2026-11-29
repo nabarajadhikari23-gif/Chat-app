@@ -35,7 +35,9 @@ export default function Chat() {
 
   const reloadTimer = useRef(null);
   const selectedRef = useRef(null);
+  const dataRef = useRef(data);
   selectedRef.current = selected;
+  dataRef.current = data;
 
   const loadOverview = useCallback(async () => {
     try {
@@ -143,7 +145,8 @@ export default function Chat() {
     };
   }, [data.unreadTotal]);
 
-  const openChat = (person) => {
+  // Every handler below is stable, so live updates never re-mount the thread
+  const openChat = useCallback((person) => {
     if (!person?._id) return;
     setSelected({
       _id: person._id,
@@ -158,52 +161,77 @@ export default function Chat() {
     });
     setSearch('');
     setResults([]);
-  };
+  }, []);
 
-  const openFromSearch = (person) => {
-    openChat({
-      ...person,
-      requestState: stateFromRelationship(person.relationship),
-      requestId: person.requestId || null,
-    });
-  };
+  const openFromSearch = useCallback(
+    (person) => {
+      openChat({
+        ...person,
+        requestState: stateFromRelationship(person.relationship),
+        requestId: person.requestId || null,
+      });
+    },
+    [openChat]
+  );
 
-  const respondToRequest = async (request, action) => {
-    try {
-      await api.patch(`/contacts/requests/${request._id}/${action}`);
-      toast(action === 'accept' ? 'Request accepted' : 'Request declined', 'success');
-      if (action === 'accept') {
-        openChat({ ...request, requestState: 'accepted', requestId: request._id });
+  const respondToRequest = useCallback(
+    async (request, action) => {
+      try {
+        await api.patch(`/contacts/requests/${request._id}/${action}`);
+        toast(action === 'accept' ? 'Request accepted' : 'Request declined', 'success');
+        if (action === 'accept') {
+          openChat({ ...request, requestState: 'accepted', requestId: request._id });
+        }
+        loadOverview();
+      } catch (err) {
+        toast(getErrorMessage(err));
       }
-      loadOverview();
-    } catch (err) {
-      toast(getErrorMessage(err));
-    }
-  };
+    },
+    [loadOverview, openChat, toast]
+  );
 
-  const handleMessageSent = (message, peerId) => {
-    const existing = data.chats.find((chat) => chat._id === peerId);
-    if (!existing) {
-      // A brand new conversation: pull the full row from the server
-      loadOverview();
-      return;
-    }
-    const updated = {
-      ...existing,
-      lastMessage: { text: message.text || 'Photo', createdAt: message.createdAt, sender: message.sender },
-    };
-    setData((prev) => ({
-      ...prev,
-      chats: [updated, ...prev.chats.filter((c) => c._id !== peerId)],
-    }));
-  };
+  const handleMessageSent = useCallback(
+    (message, peerId) => {
+      const existing = dataRef.current.chats.find((chat) => chat._id === peerId);
+      if (!existing) {
+        // A brand new conversation: pull the full row from the server
+        loadOverview();
+        return;
+      }
+      const updated = {
+        ...existing,
+        lastMessage: { text: message.text || 'Photo', createdAt: message.createdAt, sender: message.sender },
+      };
+      setData((prev) => ({
+        ...prev,
+        chats: [updated, ...prev.chats.filter((c) => c._id !== peerId)],
+      }));
+    },
+    [loadOverview]
+  );
 
-  const handleConversationChanged = () => {
+  const handleConversationChanged = useCallback(() => {
     loadOverview();
     if (selectedRef.current) {
       setSelected((prev) => (prev ? { ...prev, requestState: 'accepted' } : prev));
     }
-  };
+  }, [loadOverview]);
+
+  const handleBack = useCallback(() => setSelected(null), []);
+
+  const handleOpenProfile = useCallback((person) => {
+    if (!person?._id) return;
+    setProfileTarget({ userId: person._id, initialUser: person });
+  }, []);
+
+  const handleOwnProfile = useCallback(() => {
+    if (me?._id) setProfileTarget({ userId: me._id, initialUser: me });
+  }, [me]);
+
+  const handleTabChange = useCallback((next) => {
+    setTab(next);
+    if (next !== 'chats') setSelected(null);
+  }, []);
 
   if (!me && !authLoading) return <Navigate to="/login" replace />;
 
@@ -214,10 +242,7 @@ export default function Chat() {
       <Sidebar
         me={me}
         tab={tab}
-        onTabChange={(next) => {
-          setTab(next);
-          if (next !== 'chats') setSelected(null);
-        }}
+        onTabChange={handleTabChange}
         chats={data.chats}
         requests={data.requests}
         contacts={data.contacts}
@@ -226,14 +251,14 @@ export default function Chat() {
         userStatus={userStatus}
         selectedId={activeSelection?._id}
         onOpenChat={openChat}
-        onOpenProfile={(person) => setProfileTarget({ userId: person._id, initialUser: person })}
+        onOpenProfile={handleOpenProfile}
         onRespond={respondToRequest}
         search={search}
         onSearchChange={setSearch}
         searchResults={results}
         searching={searching}
         onPickSearchResult={openFromSearch}
-        onOwnProfile={() => setProfileTarget({ userId: me._id, initialUser: me })}
+        onOwnProfile={handleOwnProfile}
         requestCount={data.requests.length}
       />
 
@@ -242,9 +267,9 @@ export default function Chat() {
           <ChatWindow
             key={activeSelection._id}
             chatUser={activeSelection}
-            onBack={() => setSelected(null)}
+            onBack={handleBack}
             onMessageSent={handleMessageSent}
-            onOpenProfile={(person) => setProfileTarget({ userId: person._id, initialUser: person })}
+            onOpenProfile={handleOpenProfile}
             onConversationChanged={handleConversationChanged}
           />
         ) : (
@@ -257,7 +282,7 @@ export default function Chat() {
                 Chats after you message them.
               </p>
               <div className="welcome-actions">
-                <button className="btn btn-primary" onClick={() => setProfileTarget({ userId: me._id, initialUser: me })}>
+                <button className="btn btn-primary" onClick={handleOwnProfile}>
                   View my profile
                 </button>
                 <button className="btn btn-secondary" onClick={() => navigate('/settings')}>

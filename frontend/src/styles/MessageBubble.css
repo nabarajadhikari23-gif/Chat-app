@@ -221,3 +221,41 @@
   .bubble-tools { display: none !important; }
   .bubble-row { padding: 0.1rem 0; }
 }
+
+/* ==========================================================================
+   Surface polish
+   ========================================================================== */
+
+/* Messages ease in when they first appear; existing bubbles never replay it */
+.bubble-row { animation: bubble-in 200ms cubic-bezier(0.2, 0.8, 0.3, 1) both; }
+@keyframes bubble-in {
+  from { opacity: 0; transform: translateY(7px) scale(0.99); }
+  to { opacity: 1; transform: none; }
+}
+
+.bubble {
+  border-radius: 18px 18px 18px 6px;
+  box-shadow: var(--shadow-sm);
+}
+.bubble.own {
+  background: var(--brand-gradient);
+  border-radius: 18px 18px 6px 18px;
+  box-shadow: 0 6px 18px -14px rgba(15, 118, 110, 0.95);
+}
+
+.bubble-tools,
+.bubble-menu,
+.reaction-bar { animation: menu-in 120ms ease-out; }
+
+.bubble-tools { box-shadow: var(--shadow); }
+
+.bubble-wrapper { transition: transform 140ms ease; }
+.bubble-row:hover .bubble { box-shadow: var(--shadow); }
+
+.quoted { border-radius: 10px; }
+.reaction-pill {
+  transition: background var(--transition), border-color var(--transition), transform 120ms ease;
+}
+.reaction-pill:hover { transform: translateY(-1px); }
+
+.bubble-deleted { box-shadow: none; }

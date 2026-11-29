@@ -194,3 +194,42 @@
   .back-btn { display: inline-flex; }
   .chat-scroll { padding: 0.75rem 0.6rem 0.4rem; }
 }
+
+/* ==========================================================================
+   Surface polish
+   ========================================================================== */
+
+.chat-header {
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  position: relative;
+  z-index: 5;
+}
+.chat-peer { transition: background var(--transition); }
+.chat-peer-status.online { font-weight: 550; }
+
+.chat-menu { animation: menu-in 130ms ease-out; }
+
+.chat-scroll {
+  background-image: radial-gradient(820px 380px at 112% -8%, var(--brand-light) 0%, transparent 68%);
+  background-repeat: no-repeat;
+  scrollbar-gutter: stable; 
+}
+
+.day-divider span {
+  border-color: var(--line);
+  box-shadow: var(--shadow-sm);
+}
+
+.request-banner {
+  border-left: 3px solid var(--warning);
+  background: var(--warning-light);
+}
+.request-banner.subtle { border-left-color: var(--line-strong); }
+
+.typing-row {
+  background: var(--panel);
+  box-shadow: var(--shadow-sm);
+}
+
+.composer-reply { background: var(--panel); }

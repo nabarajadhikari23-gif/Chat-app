@@ -67,6 +67,19 @@
 .settings-nav button:hover { background: var(--received); }
 .settings-nav button.active { background: var(--brand-light); color: var(--brand); font-weight: 600; }
 
+.settings-admin {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.5rem 0.6rem;
+  border-radius: 8px;
+  font-size: 0.84rem;
+  font-weight: 550;
+  color: var(--brand);
+  background: var(--brand-light);
+}
+.settings-admin:hover { text-decoration: none; filter: brightness(0.97); }
+
 .settings-signout {
   margin-top: 0.25rem;
   justify-content: flex-start;

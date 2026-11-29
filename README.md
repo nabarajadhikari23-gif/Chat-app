@@ -126,6 +126,39 @@ As soon as SMTP is configured, an unverified account cannot log in until the lin
 opened. Existing accounts created without SMTP are marked unverified; set
 `SMTP_*` only after deciding how to handle them, or verify them from Settings.
 
+## Developer console
+
+There is a separate admin page at **`/dev`**. It is locked by default and unlocked per
+deployment with one environment variable:
+
+```
+ADMIN_EMAILS=you@example.com,teammate@example.com
+```
+
+Sign up normally first, add that same email to `ADMIN_EMAILS`, restart the backend
+(`docker compose up -d` reads it from the root `.env`), and a **Developer console** link
+appears at the bottom of the Settings sidebar. Signed-in accounts whose email is not in
+the list get a 403 from `/api/admin`, whatever the UI does — the middleware is the gate.
+
+What it can do:
+
+- **Overview** — counts of accounts, verified accounts, people online, messages, chats and
+  pending requests, plus new signups/messages in the last 24 hours, Node version, uptime,
+  memory and database state.
+- **Users** — search by name, username or email; create an account (optionally already
+  verified); edit name, username and email; set a new password without knowing the old
+  one (signs every device out and clears pending reset links); verify or unverify an email;
+  clear a login lockout; sign out all devices; delete an account with its messages.
+- **Conversations** — every contact request/chat link with its state, filterable, and a
+  delete that removes the link and all messages between the two people.
+- **Messages** — the newest messages decrypted for inspection, filterable by user id, with
+  a per-message delete that reaches the open chat windows live.
+
+Admins cannot reset their own password or delete their own account from the console; those
+stay in Settings so the deployment cannot lock itself out by accident. Message decryption
+in the console is the same server-side decryption the chat already uses — this is not an
+end-to-end encrypted system, and admin access is another reason to keep the server trusted.
+
 ## Settings reference
 
 | File | Variable | Meaning |
@@ -136,8 +169,10 @@ opened. Existing accounts created without SMTP are marked unverified; set
 | root `.env` | `WEB_PORT` | Port the site is published on (default 8080). |
 | root `.env` | `COOKIE_SECURE`, `COOKIE_SAMESITE` | Cookie flags for HTTPS deployments. |
 | root `.env` | `SMTP_*`, `MAIL_FROM` | Optional email delivery. |
+| root `.env` | `ADMIN_EMAILS` | Emails allowed to open the `/dev` console. Empty = locked. |
 | `backend/.env` | `MONGO_URI`, `JWT_SECRET`, `MESSAGE_ENCRYPTION_KEY`, `PORT`, `NODE_ENV` | Backend settings for local runs. |
 | `backend/.env` | `APP_URL`, `CLIENT_URL`, `COOKIE_*`, `SMTP_*`, `SECURITY_ALERTS` | Optional behaviour. |
+| `backend/.env` | `ADMIN_EMAILS` | Same admin allow-list when running the backend directly. |
 | `frontend/.env` | `VITE_API_URL` | Backend address. Empty in Docker. |
 
 ## Security notes

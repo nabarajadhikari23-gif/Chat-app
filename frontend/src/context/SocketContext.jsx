@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { io } from 'socket.io-client';
 import { useAuth } from './AuthContext.jsx';
 import { API_URL } from '../api/axios.js';
@@ -54,11 +54,10 @@ export function SocketProvider({ children }) {
     };
   }, [user?._id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  return (
-    <SocketContext.Provider value={{ socket, onlineUsers, userStatus }}>
-      {children}
-    </SocketContext.Provider>
-  );
+  // A stable value keeps every consumer from re-rendering for nothing
+  const value = useMemo(() => ({ socket, onlineUsers, userStatus }), [socket, onlineUsers, userStatus]);
+
+  return <SocketContext.Provider value={value}>{children}</SocketContext.Provider>;
 }
 
 export const useSocket = () => useContext(SocketContext);

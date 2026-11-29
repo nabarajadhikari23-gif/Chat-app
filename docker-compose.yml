@@ -30,6 +30,8 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       MAIL_FROM: ${MAIL_FROM:-}
+      # Emails allowed to open the /dev console (comma separated)
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
     volumes:
       - uploads-data:/app/uploads
       # Cookie: same address for site and API, so SameSite=Lax is correct.

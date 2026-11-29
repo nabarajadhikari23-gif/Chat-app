@@ -13,6 +13,7 @@ import authRoutes from './routes/authRoutes.js';
 import userRoutes from './routes/userRoutes.js';
 import messageRoutes from './routes/messageRoutes.js';
 import contactRoutes from './routes/contactRoutes.js';
+import adminRoutes from './routes/adminRoutes.js';
 import { initSocket } from './socket/socket.js';
 import { sanitizeRequest, enforceSameOrigin } from './middleware/security.js';
 import { uploadRoot } from './controllers/uploadController.js';
@@ -80,6 +81,8 @@ app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/messages', messageRoutes);
 app.use('/api/contacts', contactRoutes);
+// Developer console: every request is checked against ADMIN_EMAILS
+app.use('/api/admin', adminRoutes);
 
 // Single-service deployments (the root Dockerfile) put the built site in ./public
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');

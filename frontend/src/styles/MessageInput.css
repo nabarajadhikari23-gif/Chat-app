@@ -133,3 +133,31 @@
   .composer-hint { display: none; }
   .emoji-panel { width: min(320px, calc(100vw - 1.5rem)); }
 }
+
+/* ==========================================================================
+   Surface polish
+   ========================================================================== */
+
+.composer-inner {
+  border-radius: 26px;
+  background: var(--panel-soft);
+  border-color: var(--line);
+  box-shadow: inset 0 0 0 1px transparent;
+  transition: background var(--transition), box-shadow 160ms ease, border-color var(--transition);
+}
+.composer-inner:focus-within {
+  background: var(--panel);
+  border-color: transparent;
+  box-shadow: inset 0 0 0 1px var(--brand), 0 0 0 4px var(--brand-ring);
+}
+
+.send-button {
+  background: var(--brand-gradient);
+  box-shadow: 0 8px 18px -12px rgba(15, 118, 110, 0.95);
+  transition: transform 140ms ease, filter 140ms ease, box-shadow 160ms ease;
+}
+.send-button:hover:not(:disabled) { background: var(--brand-gradient); filter: brightness(1.07); transform: scale(1.06); }
+.send-button:active:not(:disabled) { transform: scale(0.96); }
+
+.emoji-panel { animation: menu-in 140ms ease-out; }
+.emoji-grid button { transition: background var(--transition), transform 100ms ease; }

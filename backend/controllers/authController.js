@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import { mailerConfigured, sendVerificationEmail, sendLoginAlertEmail } from '../utils/mailer.js';
+import { isAdminEmail } from '../utils/admin.js';
 import {
   asString, isEmail, isStrongPassword, normalizeEmail, normalizeUsername, USERNAME_RE,
 } from '../utils/validate.js';
@@ -36,6 +37,9 @@ export const selfProfile = (user) => ({
     readReceipts: user.settings?.readReceipts ?? true,
     language: user.settings?.language || 'en',
   },
+  // Only tells the client whether to show the developer console link.
+  // The server still re-checks ADMIN_EMAILS on every /api/admin request.
+  isAdmin: isAdminEmail(user.email),
   createdAt: user.createdAt,
 });
 
