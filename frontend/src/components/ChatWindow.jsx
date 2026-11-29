@@ -1,0 +1,508 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import api, { getErrorMessage } from '../api/axios.js';
+import { useAuth } from '../context/AuthContext.jsx';
+import { useSocket } from '../context/SocketContext.jsx';
+import { useToast } from '../context/ToastContext.jsx';
+import Avatar from './Avatar.jsx';
+import MessageBubble from './MessageBubble.jsx';
+import MessageInput from './MessageInput.jsx';
+import CallButton from './CallButton.jsx';
+import '../styles/ChatWindow.css';
+
+const appendOnce = (list, message) =>
+  list.some((item) => item._id === message._id) ? list : [...list, message];
+
+const dayLabel = (dateString) => {
+  const date = new Date(dateString);
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+
+  if (date.toDateString() === today.toDateString()) return 'Today';
+  if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return date.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+};
+
+const lastSeenLabel = (date) => {
+  if (!date) return 'Offline';
+  const diff = Date.now() - new Date(date).getTime();
+  if (diff < 60000) return 'Active just now';
+  if (diff < 3600000) return `Active ${Math.floor(diff / 60000)}m ago`;
+  if (diff < 86400000) return `Active ${Math.floor(diff / 3600000)}h ago`;
+  return `Last seen ${new Date(date).toLocaleDateString()}`;
+};
+
+export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProfile, onConversationChanged }) {
+  const { user: me } = useAuth();
+  const { socket, onlineUsers, userStatus } = useSocket();
+  const toast = useToast();
+
+  const [peer, setPeer] = useState(chatUser);
+  const [messages, setMessages] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [requestState, setRequestState] = useState(chatUser.requestState || 'accepted');
+  const [requestId, setRequestId] = useState(chatUser.requestId || null);
+  const [typing, setTyping] = useState(false);
+  const [replyingTo, setReplyingTo] = useState(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  const bottomRef = useRef(null);
+  const scrollRef = useRef(null);
+  const typingTimer = useRef(null);
+  const menuRef = useRef(null);
+
+  const peerId = peer?._id;
+  const isOnline = onlineUsers.has(peerId) || userStatus[peerId]?.isOnline;
+  const liveLastSeen = userStatus[peerId]?.lastSeen || peer?.lastSeen;
+  const canCall = requestState === 'accepted';
+  const composerDisabled = ['blocked_by_me', 'blocked_me', 'declined_by_them', 'declined_by_me'].includes(requestState);
+
+  const loadMessages = useCallback(async () => {
+    setLoading(true);
+    try {
+      const { data } = await api.get(`/messages/${peerId}`);
+      setMessages(data.messages);
+      setHasMore(data.hasMore);
+      setPeer((prev) => ({ ...prev, ...data.peer }));
+      setRequestState(data.request.state);
+      setRequestId(data.request.id || null);
+      if (socket) socket.emit('mark_read', { from: peerId });
+    } catch (err) {
+      toast(getErrorMessage(err, 'Could not open this conversation'));
+      onBack();
+    } finally {
+      setLoading(false);
+    }
+  }, [peerId, socket, toast, onBack]);
+
+  useEffect(() => {
+    loadMessages();
+  }, [loadMessages]);
+
+  // Real-time updates for the open conversation
+  useEffect(() => {
+    if (!socket) return undefined;
+
+    const onNewMessage = (message) => {
+      const involvesPeer =
+        String(message.sender) === String(peerId) || String(message.receiver) === String(peerId);
+      if (!involvesPeer) return;
+      setMessages((prev) => appendOnce(prev, message));
+      setTyping(false);
+      if (String(message.sender) === String(peerId)) {
+        socket.emit('mark_read', { from: peerId });
+      }
+    };
+
+    const onEdited = ({ _id, text, edited }) =>
+      setMessages((prev) => prev.map((m) => (m._id === _id ? { ...m, text, edited } : m)));
+
+    const onDeleted = ({ messageId }) =>
+      setMessages((prev) =>
+        prev.map((m) => (m._id === messageId ? { ...m, deleted: true, text: '', media: null, reactions: [] } : m))
+      );
+
+    const onRemoved = ({ messageId }) =>
+      setMessages((prev) => prev.filter((m) => m._id !== messageId));
+
+    const onReacted = ({ messageId, reactions }) =>
+      setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions } : m)));
+
+    const onRead = ({ by }) => {
+      if (String(by) !== String(peerId)) return;
+      setMessages((prev) => prev.map((m) => (String(m.receiver) === String(peerId) ? { ...m, read: true } : m)));
+    };
+
+    const onTyping = ({ from }) => {
+      if (String(from) !== String(peerId)) return;
+      setTyping(true);
+      clearTimeout(typingTimer.current);
+      typingTimer.current = setTimeout(() => setTyping(false), 3500);
+    };
+
+    const onStopTyping = ({ from }) => {
+      if (String(from) === String(peerId)) setTyping(false);
+    };
+
+    const onAccepted = () => {
+      setRequestState('accepted');
+      onConversationChanged?.();
+    };
+
+    const onDeclined = () => {
+      setRequestState('declined_by_them');
+      onConversationChanged?.();
+    };
+
+    const onContactRemoved = ({ by }) => {
+      if (String(by) !== String(peerId)) return;
+      setRequestState('declined_by_them');
+      onConversationChanged?.();
+    };
+
+    socket.on('newMessage', onNewMessage);
+    socket.on('message_edited', onEdited);
+    socket.on('message_deleted', onDeleted);
+    socket.on('message_removed', onRemoved);
+    socket.on('message_reacted', onReacted);
+    socket.on('messages_read', onRead);
+    socket.on('typing', onTyping);
+    socket.on('stop_typing', onStopTyping);
+    socket.on('request:accepted', onAccepted);
+    socket.on('request:declined', onDeclined);
+    socket.on('contact:removed', onContactRemoved);
+
+    return () => {
+      socket.off('newMessage', onNewMessage);
+      socket.off('message_edited', onEdited);
+      socket.off('message_deleted', onDeleted);
+      socket.off('message_removed', onRemoved);
+      socket.off('message_reacted', onReacted);
+      socket.off('messages_read', onRead);
+      socket.off('typing', onTyping);
+      socket.off('stop_typing', onStopTyping);
+      socket.off('request:accepted', onAccepted);
+      socket.off('request:declined', onDeclined);
+      socket.off('contact:removed', onContactRemoved);
+      clearTimeout(typingTimer.current);
+    };
+  }, [socket, peerId, onConversationChanged]);
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onDown = (e) => {
+      if (menuRef.current && !menuRef.current.contains(e.target)) setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [menuOpen]);
+
+  // Jump to the newest message, but not when an older page was prepended
+  useEffect(() => {
+    if (loading) return;
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages.length, typing, loading]);
+
+  const sendText = async (text) => {
+    try {
+      const payload = { text };
+      if (replyingTo) payload.replyTo = replyingTo._id;
+      const { data } = await api.post(`/messages/send/${peerId}`, payload);
+      setMessages((prev) => appendOnce(prev, data.message));
+      setRequestState(data.requestState);
+      setReplyingTo(null);
+      onMessageSent?.(data.message, peerId);
+      return true;
+    } catch (err) {
+      toast(getErrorMessage(err, 'Could not send the message'));
+      return false;
+    }
+  };
+
+  const sendImage = async (file) => {
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const { data: uploaded } = await api.post('/messages/upload', form);
+      const payload = {
+        media: { ...uploaded, type: 'image' },
+        text: '',
+      };
+      if (replyingTo) payload.replyTo = replyingTo._id;
+      const { data } = await api.post(`/messages/send/${peerId}`, payload);
+      setMessages((prev) => appendOnce(prev, data.message));
+      setRequestState(data.requestState);
+      setReplyingTo(null);
+      onMessageSent?.(data.message, peerId);
+      return true;
+    } catch (err) {
+      toast(getErrorMessage(err, 'Could not send the picture'));
+      return false;
+    }
+  };
+
+  const editMessage = async (messageId, text) => {
+    try {
+      const { data } = await api.patch(`/messages/${messageId}`, { text });
+      setMessages((prev) =>
+        prev.map((m) => (m._id === messageId ? { ...m, text: data.message.text, edited: true } : m))
+      );
+      return true;
+    } catch (err) {
+      toast(getErrorMessage(err));
+      return false;
+    }
+  };
+
+  const deleteMessage = async (messageId, forEveryone) => {
+    try {
+      await api.delete(`/messages/${messageId}`, { data: { forEveryone } });
+      setMessages((prev) =>
+        forEveryone
+          ? prev.map((m) => (m._id === messageId ? { ...m, deleted: true, text: '', media: null, reactions: [] } : m))
+          : prev.filter((m) => m._id !== messageId)
+      );
+    } catch (err) {
+      toast(getErrorMessage(err));
+    }
+  };
+
+  const react = async (messageId, emoji) => {
+    // Optimistic so the tap feels immediate
+    setMessages((prev) =>
+      prev.map((m) => {
+        if (m._id !== messageId) return m;
+        const list = m.reactions || [];
+        const mine = list.find((r) => String(r.user) === String(me._id) && r.emoji === emoji);
+        return {
+          ...m,
+          reactions: mine
+            ? list.filter((r) => r !== mine)
+            : [...list, { user: me._id, emoji }],
+        };
+      })
+    );
+    try {
+      const { data } = await api.post(`/messages/${messageId}/react`, { emoji });
+      setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: data.reactions } : m)));
+    } catch (err) {
+      toast(getErrorMessage(err));
+    }
+  };
+
+  const acceptRequest = async () => {
+    if (!requestId) return;
+    try {
+      await api.patch(`/contacts/requests/${requestId}/accept`);
+      setRequestState('accepted');
+      toast('Request accepted', 'success');
+      onConversationChanged?.();
+    } catch (err) {
+      toast(getErrorMessage(err));
+    }
+  };
+
+  const declineRequest = async () => {
+    if (!requestId) return;
+    try {
+      await api.patch(`/contacts/requests/${requestId}/decline`);
+      setRequestState('declined_by_me');
+      onConversationChanged?.();
+    } catch (err) {
+      toast(getErrorMessage(err));
+    }
+  };
+
+  const blockPeer = async () => {
+    if (!window.confirm(`Block ${peer?.name}?`)) return;
+    try {
+      await api.post(`/contacts/block/${peerId}`);
+      setRequestState('blocked_by_me');
+      onConversationChanged?.();
+    } catch (err) {
+      toast(getErrorMessage(err));
+    }
+    setMenuOpen(false);
+  };
+
+  const loadOlder = async () => {
+    if (!messages.length || loadingMore) return;
+    setLoadingMore(true);
+    const container = scrollRef.current;
+    const previousHeight = container?.scrollHeight || 0;
+    try {
+      const { data } = await api.get(`/messages/${peerId}`, {
+        params: { before: messages[0].createdAt },
+      });
+      setMessages((prev) => [...data.messages, ...prev]);
+      setHasMore(data.hasMore);
+      requestAnimationFrame(() => {
+        if (container) container.scrollTop = container.scrollHeight - previousHeight;
+      });
+    } catch (err) {
+      toast(getErrorMessage(err));
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const jumpTo = (messageId) => {
+    const node = document.getElementById(`msg-${messageId}`);
+    if (!node) return;
+    node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    node.classList.add('flash');
+    setTimeout(() => node.classList.remove('flash'), 1200);
+  };
+
+  const onTypingChange = (isTyping) => {
+    socket?.emit(isTyping ? 'typing' : 'stop_typing', { to: peerId });
+  };
+
+  const groups = messages.reduce((acc, message) => {
+    const label = dayLabel(message.createdAt);
+    if (!acc[label]) acc[label] = [];
+    acc[label].push(message);
+    return acc;
+  }, {});
+
+  return (
+    <section className="chat-window">
+      <header className="chat-header">
+        <button className="icon-btn back-btn" onClick={onBack} aria-label="Back to conversations">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <polyline points="15 18 9 12 15 6" />
+          </svg>
+        </button>
+
+        <button className="chat-peer" onClick={() => onOpenProfile?.(peer)}>
+          <Avatar user={peer} showStatus online={isOnline} />
+          <span className="chat-peer-text">
+            <span className="chat-peer-name" id="conversation-title">{peer?.name}</span>
+            <span className={`chat-peer-status ${isOnline ? 'online' : ''}`}>
+              {typing ? 'typing…' : isOnline ? 'Online' : lastSeenLabel(liveLastSeen)}
+            </span>
+          </span>
+        </button>
+
+        <div className="chat-header-actions">
+          <CallButton
+            user={peer}
+            disabled={!canCall}
+            disabledReason="Accept the conversation before calling"
+          />
+          <div className="chat-menu-wrap" ref={menuRef}>
+            <button
+              className="icon-btn"
+              onClick={() => setMenuOpen((v) => !v)}
+              aria-label="Conversation options"
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+                <circle cx="12" cy="5" r="1.7" />
+                <circle cx="12" cy="12" r="1.7" />
+                <circle cx="12" cy="19" r="1.7" />
+              </svg>
+            </button>
+            {menuOpen && (
+              <div className="chat-menu">
+                <button onClick={() => { onOpenProfile?.(peer); setMenuOpen(false); }}>View profile</button>
+                <button onClick={blockPeer} className="danger">Block {peer?.name}</button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {requestState === 'request_received' && (
+        <div className="request-banner">
+          <div>
+            <strong>{peer?.name}</strong> wants to message you. Replying accepts the request.
+          </div>
+          <div className="request-banner-actions">
+            <button className="btn btn-primary btn-sm" onClick={acceptRequest}>Accept</button>
+            <button className="btn btn-secondary btn-sm" onClick={declineRequest}>Decline</button>
+          </div>
+        </div>
+      )}
+
+      {requestState === 'request_sent' && (
+        <div className="request-banner subtle">
+          Message request sent. You can send up to 5 messages until {peer?.name} accepts.
+        </div>
+      )}
+
+      {requestState === 'declined_by_them' && (
+        <div className="request-banner subtle">
+          This conversation was declined. You can still send a new request from their profile.
+        </div>
+      )}
+
+      {['blocked_by_me', 'blocked_me'].includes(requestState) && (
+        <div className="request-banner subtle">
+          {requestState === 'blocked_by_me' ? 'You blocked this person.' : 'You can no longer message this person.'}
+        </div>
+      )}
+
+      <div className="chat-scroll" ref={scrollRef}>
+        {hasMore && (
+          <div className="load-more">
+            <button className="btn btn-ghost btn-sm" onClick={loadOlder} disabled={loadingMore}>
+              {loadingMore ? 'Loading…' : 'Load earlier messages'}
+            </button>
+          </div>
+        )}
+
+        {loading ? (
+          <div className="chat-state"><div className="spinner" /></div>
+        ) : messages.length === 0 ? (
+          <div className="chat-empty-thread">
+            <Avatar user={peer} size="lg" />
+            <h2>{peer?.name}</h2>
+            <p>
+              {peer?.username ? `@${peer.username} · ` : ''}
+              {requestState === 'accepted'
+                ? 'No messages yet. Say hello.'
+                : 'The first message you send becomes a request.'}
+            </p>
+          </div>
+        ) : (
+          Object.entries(groups).map(([label, list]) => (
+            <div key={label} className="day-group">
+              <div className="day-divider"><span>{label}</span></div>
+              {list.map((message) => (
+                <MessageBubble
+                  key={message._id}
+                  message={message}
+                  isOwn={String(message.sender) === String(me._id)}
+                  me={me}
+                  peer={peer}
+                  onReply={setReplyingTo}
+                  onReact={react}
+                  onEdit={editMessage}
+                  onDelete={deleteMessage}
+                  onOpenProfile={onOpenProfile}
+                  onJump={jumpTo}
+                />
+              ))}
+            </div>
+          ))
+        )}
+
+        {typing && (
+          <div className="typing-row" aria-label={`${peer?.name} is typing`}>
+            <span /><span /><span />
+          </div>
+        )}
+        <div ref={bottomRef} />
+      </div>
+
+      {replyingTo && (
+        <div className="composer-reply">
+          <div>
+            <span className="composer-reply-author">
+              Replying to {String(replyingTo.sender) === String(me._id) ? 'yourself' : peer?.name}
+            </span>
+            <span className="composer-reply-text">
+              {replyingTo.type === 'image' ? 'Photo' : replyingTo.text}
+            </span>
+          </div>
+          <button className="icon-btn" onClick={() => setReplyingTo(null)} aria-label="Cancel reply">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+      )}
+
+      <MessageInput
+        onSend={sendText}
+        onSendImage={sendImage}
+        onTypingChange={onTypingChange}
+        disabled={composerDisabled}
+        placeholder={requestState === 'accepted' ? 'Write a message' : 'Send your message request'}
+      />
+    </section>
+  );
+}

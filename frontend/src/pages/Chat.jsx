@@ -1,0 +1,288 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Navigate, useNavigate } from 'react-router-dom';
+import api, { getErrorMessage } from '../api/axios.js';
+import { useAuth } from '../context/AuthContext.jsx';
+import { useSocket } from '../context/SocketContext.jsx';
+import { useToast } from '../context/ToastContext.jsx';
+import Sidebar from '../components/Sidebar.jsx';
+import ChatWindow from '../components/ChatWindow.jsx';
+import ProfileModal from '../components/ProfileModal.jsx';
+import Avatar from '../components/Avatar.jsx';
+import '../styles/Chat.css';
+
+const stateFromRelationship = (relationship) => {
+  if (relationship === 'accepted') return 'accepted';
+  if (relationship === 'request_sent') return 'request_sent';
+  if (relationship === 'request_received') return 'request_received';
+  if (relationship === 'declined_by_me' || relationship === 'declined_by_them') return 'declined_by_them';
+  return 'none';
+};
+
+export default function Chat() {
+  const { user: me, loading: authLoading } = useAuth();
+  const { socket, onlineUsers, userStatus } = useSocket();
+  const toast = useToast();
+  const navigate = useNavigate();
+
+  const [data, setData] = useState({ chats: [], requests: [], contacts: [], unreadTotal: 0 });
+  const [loading, setLoading] = useState(true);
+  const [tab, setTab] = useState('chats');
+  const [selected, setSelected] = useState(null);
+  const [profileTarget, setProfileTarget] = useState(null);
+  const [search, setSearch] = useState('');
+  const [results, setResults] = useState([]);
+  const [searching, setSearching] = useState(false);
+
+  const reloadTimer = useRef(null);
+  const selectedRef = useRef(null);
+  selectedRef.current = selected;
+
+  const loadOverview = useCallback(async () => {
+    try {
+      const { data: payload } = await api.get('/users/overview');
+      setData(payload);
+    } catch (err) {
+      if (err.response?.status !== 401) toast(getErrorMessage(err, 'Could not load your chats'));
+    } finally {
+      setLoading(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    loadOverview();
+  }, [loadOverview]);
+
+  const reloadSoon = useCallback(() => {
+    clearTimeout(reloadTimer.current);
+    reloadTimer.current = setTimeout(loadOverview, 200);
+  }, [loadOverview]);
+
+  useEffect(() => () => clearTimeout(reloadTimer.current), []);
+
+  // Search people (never by email)
+  useEffect(() => {
+    const term = search.trim();
+    if (term.length < 2) {
+      setResults([]);
+      setSearching(false);
+      return undefined;
+    }
+    setSearching(true);
+    const timer = setTimeout(async () => {
+      try {
+        const { data: payload } = await api.get('/users/search', { params: { q: term } });
+        setResults(payload.users);
+      } catch (err) {
+        toast(getErrorMessage(err, 'Search failed'));
+        setResults([]);
+      } finally {
+        setSearching(false);
+      }
+    }, 320);
+    return () => clearTimeout(timer);
+  }, [search, toast]);
+
+  // Live updates for the sidebar
+  useEffect(() => {
+    if (!socket) return undefined;
+
+    const onNewMessage = (message) => {
+      reloadSoon();
+      const fromId = String(message.sender);
+      if (selectedRef.current && fromId === String(selectedRef.current._id)) {
+        socket.emit('mark_read', { from: fromId });
+      }
+    };
+
+    const onRequest = ({ from }) => {
+      toast(`${from?.name || 'Someone'} sent you a message request`, 'info');
+      reloadSoon();
+    };
+
+    const onAccepted = () => reloadSoon();
+
+    const onDeclined = () => {
+      toast('Your message request was declined', 'warning');
+      reloadSoon();
+    };
+
+    const onRemoved = ({ by }) => {
+      if (selectedRef.current && String(by) === String(selectedRef.current._id)) {
+        setSelected(null);
+      }
+      reloadSoon();
+    };
+
+    const onCancelled = () => reloadSoon();
+
+    socket.on('newMessage', onNewMessage);
+    socket.on('request:new', onRequest);
+    socket.on('request:accepted', onAccepted);
+    socket.on('request:declined', onDeclined);
+    socket.on('contact:removed', onRemoved);
+    socket.on('request:cancelled', onCancelled);
+    socket.on('messages_read', reloadSoon);
+
+    return () => {
+      socket.off('newMessage', onNewMessage);
+      socket.off('request:new', onRequest);
+      socket.off('request:accepted', onAccepted);
+      socket.off('request:declined', onDeclined);
+      socket.off('contact:removed', onRemoved);
+      socket.off('request:cancelled', onCancelled);
+      socket.off('messages_read', reloadSoon);
+    };
+  }, [socket, reloadSoon, toast]);
+
+  // The tab title shows how many messages are waiting
+  useEffect(() => {
+    const total = data.unreadTotal || 0;
+    document.title = total > 0 ? `(${total}) Chat` : 'Chat';
+    return () => {
+      document.title = 'Chat';
+    };
+  }, [data.unreadTotal]);
+
+  const openChat = (person) => {
+    if (!person?._id) return;
+    setSelected({
+      _id: person._id,
+      name: person.name,
+      username: person.username || '',
+      avatar: person.avatar || '',
+      bio: person.bio || '',
+      isOnline: person.isOnline,
+      lastSeen: person.lastSeen,
+      requestState: person.requestState || 'accepted',
+      requestId: person.requestId || null,
+    });
+    setSearch('');
+    setResults([]);
+  };
+
+  const openFromSearch = (person) => {
+    openChat({
+      ...person,
+      requestState: stateFromRelationship(person.relationship),
+      requestId: person.requestId || null,
+    });
+  };
+
+  const respondToRequest = async (request, action) => {
+    try {
+      await api.patch(`/contacts/requests/${request._id}/${action}`);
+      toast(action === 'accept' ? 'Request accepted' : 'Request declined', 'success');
+      if (action === 'accept') {
+        openChat({ ...request, requestState: 'accepted', requestId: request._id });
+      }
+      loadOverview();
+    } catch (err) {
+      toast(getErrorMessage(err));
+    }
+  };
+
+  const handleMessageSent = (message, peerId) => {
+    const existing = data.chats.find((chat) => chat._id === peerId);
+    if (!existing) {
+      // A brand new conversation: pull the full row from the server
+      loadOverview();
+      return;
+    }
+    const updated = {
+      ...existing,
+      lastMessage: { text: message.text || 'Photo', createdAt: message.createdAt, sender: message.sender },
+    };
+    setData((prev) => ({
+      ...prev,
+      chats: [updated, ...prev.chats.filter((c) => c._id !== peerId)],
+    }));
+  };
+
+  const handleConversationChanged = () => {
+    loadOverview();
+    if (selectedRef.current) {
+      setSelected((prev) => (prev ? { ...prev, requestState: 'accepted' } : prev));
+    }
+  };
+
+  if (!me && !authLoading) return <Navigate to="/login" replace />;
+
+  const activeSelection = selected;
+
+  return (
+    <div className={`chat-page ${activeSelection ? 'has-chat' : ''}`}>
+      <Sidebar
+        me={me}
+        tab={tab}
+        onTabChange={(next) => {
+          setTab(next);
+          if (next !== 'chats') setSelected(null);
+        }}
+        chats={data.chats}
+        requests={data.requests}
+        contacts={data.contacts}
+        loading={loading}
+        onlineUsers={onlineUsers}
+        userStatus={userStatus}
+        selectedId={activeSelection?._id}
+        onOpenChat={openChat}
+        onOpenProfile={(person) => setProfileTarget({ userId: person._id, initialUser: person })}
+        onRespond={respondToRequest}
+        search={search}
+        onSearchChange={setSearch}
+        searchResults={results}
+        searching={searching}
+        onPickSearchResult={openFromSearch}
+        onOwnProfile={() => setProfileTarget({ userId: me._id, initialUser: me })}
+        requestCount={data.requests.length}
+      />
+
+      <main className="chat-main">
+        {activeSelection ? (
+          <ChatWindow
+            key={activeSelection._id}
+            chatUser={activeSelection}
+            onBack={() => setSelected(null)}
+            onMessageSent={handleMessageSent}
+            onOpenProfile={(person) => setProfileTarget({ userId: person._id, initialUser: person })}
+            onConversationChanged={handleConversationChanged}
+          />
+        ) : (
+          <div className="welcome-pane">
+            <div className="welcome-card">
+              <Avatar user={me} size="lg" />
+              <h2>Welcome back{me?.name ? `, ${me.name.split(' ')[0]}` : ''}</h2>
+              <p>
+                Search for someone by name or @username to start a conversation. People only appear in
+                Chats after you message them.
+              </p>
+              <div className="welcome-actions">
+                <button className="btn btn-primary" onClick={() => setProfileTarget({ userId: me._id, initialUser: me })}>
+                  View my profile
+                </button>
+                <button className="btn btn-secondary" onClick={() => navigate('/settings')}>
+                  Settings
+                </button>
+              </div>
+              {data.unreadTotal > 0 && (
+                <p className="welcome-unread">
+                  You have {data.unreadTotal} unread message{data.unreadTotal === 1 ? '' : 's'}.
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {profileTarget && (
+        <ProfileModal
+          userId={profileTarget.userId}
+          initialUser={profileTarget.initialUser}
+          onClose={() => setProfileTarget(null)}
+          onMessage={openChat}
+          onChanged={loadOverview}
+        />
+      )}
+    </div>
+  );
+}
