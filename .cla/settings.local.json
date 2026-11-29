@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm run *)",
+      "Bash(node -e \"console.log\\('Testing backend syntax...'\\); import\\('./backend/server.js'\\).then\\(\\(\\) => console.log\\('OK'\\)\\).catch\\(e => console.error\\(e\\)\\)\")"
+    ]
+  }
+}

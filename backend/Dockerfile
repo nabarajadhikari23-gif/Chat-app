@@ -9,6 +9,9 @@ RUN npm ci --omit=dev
 
 COPY . .
 
+# Profile pictures and attachments live here; the node user must be able to write
+RUN mkdir -p uploads/avatars uploads/attachments && chown -R node:node uploads
+
 EXPOSE 5000
 USER node
 
