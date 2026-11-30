@@ -106,6 +106,15 @@ The root `Dockerfile` builds the site and the API into one image.
 
 Free Render services sleep after ~15 minutes of inactivity and take a minute to wake.
 
+Pictures and voice notes go to `uploads/` inside the image; the Dockerfile creates
+`uploads/{avatars,attachments,voices}` and gives them to the `node` user, because a
+root-owned folder made the server crash with `EACCES: permission denied, mkdir
+'/app/uploads/voices'`. If a host still hands the process an unwritable folder, the
+server logs `[uploads] storing media in …` and uses a temp folder instead of failing
+to boot. Set `UPLOAD_DIR` to choose the folder yourself. That disk is not persistent,
+so media disappears on redeploy (Render disks are a paid feature); point `UPLOAD_DIR`
+at a mounted disk or use S3-style storage if you need files to survive.
+
 ## Email
 
 Email is optional. Without SMTP the app still works: verification and reset links are
@@ -188,6 +197,7 @@ end-to-end encrypted system, and admin access is another reason to keep the serv
 | root `.env` | `COOKIE_SECURE`, `COOKIE_SAMESITE` | Cookie flags for HTTPS deployments. |
 | root `.env` | `SMTP_*`, `MAIL_FROM` | Optional email delivery. |
 | root `.env` | `ADMIN_EMAILS` | Emails allowed to open the `/dev` console. Empty = locked. |
+| root `.env` | `UPLOAD_DIR` | Optional folder for pictures and voice notes (default `backend/uploads`). |
 | `backend/.env` | `MONGO_URI`, `JWT_SECRET`, `MESSAGE_ENCRYPTION_KEY`, `PORT`, `NODE_ENV` | Backend settings for local runs. |
 | `backend/.env` | `APP_URL`, `CLIENT_URL`, `COOKIE_*`, `SMTP_*`, `SECURITY_ALERTS` | Optional behaviour. |
 | `backend/.env` | `ADMIN_EMAILS` | Same admin allow-list when running the backend directly. |

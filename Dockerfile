@@ -19,7 +19,7 @@ WORKDIR /app
 COPY backend/package*.json ./
 RUN npm ci --omit=dev
 COPY backend/ ./
-RUN mkdir -p uploads/avatars uploads/attachments
+RUN mkdir -p uploads/avatars uploads/attachments uploads/voices && chown -R node:node uploads
 COPY --from=web /web/dist ./public
 USER node
 EXPOSE 5000

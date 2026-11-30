@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
 import multer from 'multer';
@@ -7,13 +8,49 @@ import User from '../models/User.js';
 import { selfProfile } from './authController.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-export const uploadRoot = path.join(here, '..', 'uploads');
+
+const canWrite = (dir) => {
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.accessSync(dir, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+// Some hosts run the app as a non-root user with a read-only or root-owned
+// /app, so creating uploads/voices there throws EACCES. Try the folder given by
+// UPLOAD_DIR, then the one next to the code, then the OS temp folder, instead of
+// taking the whole server down at startup.
+const pickUploadRoot = () => {
+  const fallback = path.join(here, '..', 'uploads');
+  const candidates = [process.env.UPLOAD_DIR, fallback, path.join(os.tmpdir(), 'chat-app-uploads')]
+    .filter(Boolean)
+    .map((dir) => path.resolve(dir));
+
+  for (const dir of candidates) {
+    if (canWrite(dir)) {
+      if (dir !== path.resolve(fallback)) console.warn(`[uploads] storing media in ${dir}`);
+      return dir;
+    }
+  }
+
+  console.error('[uploads] no writable folder found; media uploads will fail');
+  return candidates[0];
+};
+
+export const uploadRoot = pickUploadRoot();
 export const avatarDir = path.join(uploadRoot, 'avatars');
 export const attachmentDir = path.join(uploadRoot, 'attachments');
 export const voiceDir = path.join(uploadRoot, 'voices');
 
-for (const dir of [uploadRoot, avatarDir, attachmentDir, voiceDir]) {
-  fs.mkdirSync(dir, { recursive: true });
+for (const dir of [avatarDir, attachmentDir, voiceDir]) {
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch (err) {
+    console.error(`[uploads] could not create ${dir}:`, err.message);
+  }
 }
 
 // Every image format a phone camera can produce. Phones often hand over HEIC,
