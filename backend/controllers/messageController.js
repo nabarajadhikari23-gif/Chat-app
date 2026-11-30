@@ -4,6 +4,7 @@ import ContactRequest from '../models/ContactRequest.js';
 import { decryptText, encryptText } from '../utils/security.js';
 import { getRelationship, isValidObjectId } from '../utils/relationship.js';
 import { getIO } from '../socket/socket.js';
+import { sendPushToUser } from '../utils/push.js';
 import { asString, MAX_MESSAGE_LENGTH } from '../utils/validate.js';
 
 const PAGE_SIZE = 60;
@@ -12,6 +13,15 @@ const PENDING_MESSAGE_LIMIT = 5;
 
 const otherParty = (message, me) =>
   String(message.sender) === String(me) ? message.receiver : message.sender;
+
+// Short text used on a lock-screen notification
+const pushPreview = (payload) => {
+  if (payload.type === 'image') return 'Photo';
+  if (payload.type === 'audio') return 'Voice message';
+  if (payload.type === 'video') return 'Video';
+  if (payload.type === 'file') return 'Attachment';
+  return String(payload.text || '').slice(0, 120) || 'New message';
+};
 
 const shape = (message, me, peerAllowsReceipts) => {
   const own = String(message.sender) === String(me);
@@ -197,24 +207,42 @@ export const sendMessage = async (req, res) => {
     if (replyTo) {
       if (!isValidObjectId(replyTo)) return res.status(400).json({ message: 'Invalid reply' });
       const original = await Message.findById(replyTo).select('sender receiver');
-      const belongs = original && [String(original.sender), String(original.receiver)].includes(userId);
-      if (!belongs) return res.status(400).json({ message: 'Invalid reply' });
+      // The quoted message must belong to this exact conversation, not merely to
+      // one of the two people, so a thread cannot quote an unrelated chat.
+      const parts = original
+        ? [String(original.sender), String(original.receiver)].sort()
+        : [];
+      const wanted = [String(req.user._id), String(userId)].sort();
+      if (!original || parts[0] !== wanted[0] || parts[1] !== wanted[1]) {
+        return res.status(400).json({ message: 'Invalid reply' });
+      }
     }
 
     const messageData = {
       sender: req.user._id,
       receiver: userId,
       text: encryptText(text),
-      type: mediaInput ? mediaInput.type || 'image' : 'text',
+      type: 'text',
       request: state !== 'accepted',
     };
     if (replyTo) messageData.replyTo = replyTo;
     if (mediaInput) {
+      const allowedTypes = ['image', 'audio', 'video', 'file'];
+      messageData.type = allowedTypes.includes(mediaInput.type) ? mediaInput.type : 'file';
+
+      // Attachments must be files this server wrote, never an arbitrary URL.
+      const url = String(mediaInput.url || '');
+      if (!/^\/uploads\/(attachments|voices)\/[A-Za-z0-9._-]+$/.test(url)) {
+        return res.status(400).json({ message: 'That attachment is not valid' });
+      }
+
+      const duration = Math.min(600, Math.max(0, Number(mediaInput.duration) || 0));
       messageData.media = {
-        url: String(mediaInput.url || '').slice(0, 500),
+        url,
         filename: String(mediaInput.filename || '').slice(0, 200),
         mimeType: String(mediaInput.mimeType || '').slice(0, 100),
-        size: Number(mediaInput.size) || 0,
+        size: Math.max(0, Number(mediaInput.size) || 0),
+        ...(duration ? { duration } : {}),
       };
     }
 
@@ -241,6 +269,16 @@ export const sendMessage = async (req, res) => {
     }
 
     res.status(201).json({ message: payload, requestState: state });
+
+    // Fire and forget: a lock-screen alert must not add to send latency.
+    if (receiver.settings?.notifications !== false) {
+      sendPushToUser(userId, {
+        title: req.user.name,
+        body: pushPreview(payload),
+        tag: `chat-${req.user._id}`,
+        data: { type: 'message', from: String(req.user._id), url: '/' },
+      }).catch(() => {});
+    }
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Could not send the message' });

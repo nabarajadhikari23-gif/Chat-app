@@ -9,6 +9,7 @@ import {
   deleteMessage,
   deleteUser,
   getOverview,
+  getUserDetail,
   listConversations,
   listMessages,
   listUsers,
@@ -37,6 +38,7 @@ router.get('/me', (req, res) => res.json({ user: selfProfile(req.user), admin: t
 router.get('/overview', getOverview);
 
 router.get('/users', listUsers);
+router.get('/users/:id', getUserDetail);
 router.post('/users', createUser);
 router.patch('/users/:id', updateUser);
 router.post('/users/:id/password', setPassword);

@@ -3,7 +3,9 @@ import User from '../models/User.js';
 import Message from '../models/Message.js';
 import ContactRequest from '../models/ContactRequest.js';
 import { decryptText } from '../utils/security.js';
-import { isAdminEmail } from '../utils/admin.js';
+import { adminEmails, isAdminEmail } from '../utils/admin.js';
+import { pushConfigured } from '../utils/push.js';
+import { mailerConfigured } from '../utils/mailer.js';
 import { isValidObjectId } from '../utils/relationship.js';
 import { getIO } from '../socket/socket.js';
 import {
@@ -17,6 +19,19 @@ import {
 } from '../utils/validate.js';
 
 const MAX_LIMIT = 100;
+
+// A password in the database is a one-way bcrypt hash. This describes it so the
+// console can show what is stored, without pretending the original is readable.
+const passwordMeta = (hash) => {
+  if (!hash) return { algorithm: 'unknown', cost: null, preview: '', length: 0 };
+  const match = /^\$2[aby]\$(\d{2})\$/.exec(hash);
+  return {
+    algorithm: hash.startsWith('$2') ? 'bcrypt' : 'unknown',
+    cost: match ? Number(match[1]) : null,
+    preview: `${hash.slice(0, 7)}…${hash.slice(-4)}`,
+    length: hash.length,
+  };
+};
 
 const limitOf = (value, fallback = 40) => {
   const parsed = Number.parseInt(value, 10);
@@ -119,6 +134,10 @@ export const getOverview = async (req, res) => {
         uptime: Math.round(process.uptime()),
         memory: Math.round(process.memoryUsage().rss / 1024 / 1024),
         database: User.db?.readyState === 1 ? 'connected' : 'unavailable',
+        // Why a feature might be quiet is usually answered by these three.
+        adminEmails: adminEmails(),
+        push: pushConfigured() ? 'configured' : 'off (no VAPID keys)',
+        email: mailerConfigured ? 'configured' : 'off (no SMTP)',
       },
     });
   } catch (err) {
@@ -161,6 +180,58 @@ export const listUsers = async (req, res) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Could not load users' });
+  }
+};
+
+// GET /api/admin/users/:id — everything the database holds for one account
+export const getUserDetail = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!isValidObjectId(id)) return res.status(400).json({ message: 'Invalid user id' });
+
+    const user = await User.findById(id).select('+password +loginAttempts +lockUntil');
+    if (!user) return res.status(404).json({ message: 'User not found' });
+
+    const [sent, received, links] = await Promise.all([
+      Message.countDocuments({ sender: id }),
+      Message.countDocuments({ receiver: id }),
+      ContactRequest.find({ $or: [{ from: id }, { to: id }] })
+        .sort({ updatedAt: -1 })
+        .limit(40)
+        .populate('from', 'name username email avatar')
+        .populate('to', 'name username email avatar')
+        .lean(),
+    ]);
+
+    res.json({
+      user: {
+        ...shapeUser(user, { sent, received }),
+        password: passwordMeta(user.password),
+        loginAttempts: user.loginAttempts || 0,
+        sessionVersion: user.sessionVersion || 0,
+      },
+      sessions: (user.activeSessions || []).map((session) => ({
+        id: session._id,
+        userAgent: session.userAgent || 'Unknown device',
+        ip: session.ip || '',
+        createdAt: session.createdAt,
+        lastActive: session.lastActive,
+      })),
+      conversations: links.map((row) => {
+        const peer = String(row.from?._id) === String(id) ? row.to : row.from;
+        return {
+          _id: row._id,
+          status: row.status,
+          pendingMessageCount: row.pendingMessageCount || 0,
+          createdAt: row.createdAt,
+          updatedAt: row.updatedAt,
+          peer: personOf(peer),
+        };
+      }),
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Could not load that account' });
   }
 };
 

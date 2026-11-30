@@ -4,6 +4,13 @@ import api, { getErrorMessage } from '../api/axios.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import Avatar from '../components/Avatar.jsx';
+import { prepareImage } from '../utils/image.js';
+import {
+  disablePushNotifications,
+  enablePushNotifications,
+  notificationState,
+  pushSupported,
+} from '../utils/push.js';
 import '../styles/Settings.css';
 
 const TABS = [
@@ -48,6 +55,8 @@ export default function Settings() {
   const [deletePassword, setDeletePassword] = useState('');
   const [deleting, setDeleting] = useState(false);
   const [devVerifyUrl, setDevVerifyUrl] = useState('');
+  const [alerts, setAlerts] = useState(() => (typeof window === 'undefined' ? 'off' : notificationState()));
+  const [alertsBusy, setAlertsBusy] = useState(false);
 
   useEffect(() => {
     if (!user) return;
@@ -96,20 +105,24 @@ export default function Settings() {
   };
 
   const uploadAvatar = async (event) => {
-    const file = event.target.files?.[0];
+    const chosen = event.target.files?.[0];
     event.target.value = '';
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      toast('Choose a JPG, PNG, WebP or GIF image');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      toast('That image is larger than 5 MB');
+    if (!chosen) return;
+    if (!chosen.type.startsWith('image/') && chosen.type !== '') {
+      toast('Choose a picture from your phone or computer');
       return;
     }
 
     setUploadingAvatar(true);
     try {
+      // iPhone pictures are HEIC and most Android photos are far too big.
+      // This turns them into a normal JPEG before upload.
+      const file = await prepareImage(chosen);
+      if (file.size > 8 * 1024 * 1024) {
+        toast('That picture is too large');
+        return;
+      }
+
       const body = new FormData();
       body.append('avatar', file);
       const { data } = await api.post('/users/me/avatar', body);
@@ -295,9 +308,11 @@ export default function Settings() {
                       </button>
                     )}
                   </div>
-                  <p className="muted small">JPG, PNG, WebP or GIF up to 5 MB.</p>
+                  <p className="muted small">Any picture from your phone. Large photos are shrunk automatically.</p>
                 </div>
-                <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden onChange={uploadAvatar} />
+                {/* No format list: phone cameras hand over HEIC and friends, and
+                    the file is converted before it is uploaded. */}
+                <input ref={fileRef} type="file" accept="image/*" hidden onChange={uploadAvatar} />
               </div>
 
               <form onSubmit={saveProfile} className="settings-form">
@@ -491,6 +506,45 @@ export default function Settings() {
                 >
                   <span />
                 </button>
+              </div>
+
+              <div className="settings-row">
+                <div>
+                  <strong>Phone and lock-screen alerts</strong>
+                  <p>
+                    {!pushSupported()
+                      ? 'This browser cannot show notifications. Install the app or use Chrome.'
+                      : alerts === 'blocked'
+                        ? 'Notifications are blocked for this site. Allow them in your browser settings.'
+                        : 'Hear about messages and incoming calls even when the app is closed.'}
+                  </p>
+                </div>
+                {pushSupported() && alerts !== 'blocked' && (
+                  <button
+                    className={`btn btn-sm ${alerts === 'on' ? 'btn-secondary' : 'btn-primary'}`}
+                    disabled={alertsBusy}
+                    onClick={async () => {
+                      setAlertsBusy(true);
+                      try {
+                        if (alerts === 'on') {
+                          await disablePushNotifications();
+                          setAlerts('off');
+                          toast('Notifications turned off');
+                        } else {
+                          await enablePushNotifications();
+                          setAlerts('on');
+                          toast('Notifications are on', 'success');
+                        }
+                      } catch (err) {
+                        toast(err.message || 'Could not change the notification settings');
+                      } finally {
+                        setAlertsBusy(false);
+                      }
+                    }}
+                  >
+                    {alertsBusy ? 'Working…' : alerts === 'on' ? 'Turn off' : 'Turn on'}
+                  </button>
+                )}
               </div>
 
               <div className="settings-divider" />

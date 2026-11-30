@@ -12,6 +12,9 @@ const ICE_SERVERS = [
 const newId = () =>
   (window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
+// Matches the server's ring window, so both sides stop ringing together.
+const RING_WINDOW_MS = 60 * 1000;
+
 export function CallProvider({ children }) {
   const { user } = useAuth();
   const { socket } = useSocket();
@@ -95,7 +98,10 @@ export function CallProvider({ children }) {
     };
 
     pc.ontrack = (event) => {
-      setRemoteStream(event.streams[0]);
+      // Audio-only calls normally arrive as a stream; the fallback covers
+      // browsers that hand over a bare track instead.
+      const stream = event.streams[0] || new MediaStream([event.track]);
+      setRemoteStream(stream);
     };
 
     pc.onconnectionstatechange = () => {
@@ -145,7 +151,7 @@ export function CallProvider({ children }) {
             socket.emit('call:end', { to: peer._id, callId });
             finish('no_answer');
           }
-        }, 45000);
+        }, RING_WINDOW_MS);
       } catch (err) {
         setError(err.message || 'Could not start the call');
         finish('media_error');
@@ -218,11 +224,19 @@ export function CallProvider({ children }) {
     if (!socket || !user) return undefined;
 
     const onIncoming = (payload) => {
-      const busy = callRef.current && callRef.current.status !== 'ended';
+      const current = callRef.current;
+
+      // The same call arriving twice (a live ring plus the replay after a
+      // reconnect) must not ring twice, and must not be treated as a new call
+      // that makes us reject the caller.
+      if (current && current.callId === payload.callId) return;
+
+      const busy = current && current.status !== 'ended';
       if (busy) {
         socket.emit('call:reject', { to: payload.from._id, callId: payload.callId });
         return;
       }
+
       setCall({
         callId: payload.callId,
         peer: payload.from,
@@ -230,16 +244,21 @@ export function CallProvider({ children }) {
         direction: 'incoming',
         status: 'ringing',
         offer: payload.offer,
+        startedAt: payload.startedAt || Date.now(),
       });
 
-      // Stop ringing after 45 seconds
+      // A recovered call has already been ringing for a while, so it only gets
+      // the time that is left of the original window.
+      const elapsed = Math.max(0, Date.now() - (Number(payload.startedAt) || Date.now()));
+      const remaining = Math.max(8000, RING_WINDOW_MS - elapsed);
+
       clearTimeout(ringTimeout.current);
       ringTimeout.current = setTimeout(() => {
         if (callRef.current?.callId === payload.callId) {
           socket.emit('call:reject', { to: payload.from._id, callId: payload.callId });
           finish('missed');
         }
-      }, 45000);
+      }, remaining);
     };
 
     const onAccepted = async ({ answer, callId }) => {
@@ -289,12 +308,20 @@ export function CallProvider({ children }) {
       finish(reason);
     };
 
+    // Ask for a call that is still ringing for us. This is what makes a call
+    // reachable after the phone was locked: the push opens the app, the socket
+    // comes up, and the ringing call is handed over instead of being lost.
+    const askForPendingCall = () => socket.emit('call:pending');
+
     socket.on('call:incoming', onIncoming);
     socket.on('call:accepted', onAccepted);
     socket.on('call:signal', onSignal);
     socket.on('call:rejected', onRejected);
     socket.on('call:ended', onEnded);
     socket.on('call:failed', onFailed);
+    socket.on('connect', askForPendingCall);
+
+    askForPendingCall();
 
     return () => {
       socket.off('call:incoming', onIncoming);
@@ -303,6 +330,7 @@ export function CallProvider({ children }) {
       socket.off('call:rejected', onRejected);
       socket.off('call:ended', onEnded);
       socket.off('call:failed', onFailed);
+      socket.off('connect', askForPendingCall);
     };
   }, [socket, user, finish]); // eslint-disable-line react-hooks/exhaustive-deps
 

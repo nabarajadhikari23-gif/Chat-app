@@ -23,3 +23,15 @@ services:
         value: lax
       - key: CLIENT_URL
         sync: false
+      # Comma-separated emails allowed to open /dev. Leave empty to keep the
+      # developer console locked for everybody.
+      - key: ADMIN_EMAILS
+        sync: false
+      # Needed for lock-screen notifications and incoming-call alerts.
+      # Generate with: node scripts/gen-vapid.mjs
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT
+        sync: false

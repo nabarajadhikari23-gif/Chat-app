@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Avatar from './Avatar.jsx';
 import { assetUrl } from '../api/axios.js';
+import { formatDuration } from '../utils/image.js';
 import '../styles/MessageBubble.css';
 
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+
+const MENU_WIDTH = 208;
+const MENU_HEIGHT = 240;
+const REACTIONS_HEIGHT = 52;
 
 const clock = (date) =>
   new Date(date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -13,6 +19,15 @@ const formatSize = (bytes) => {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
+
+const previewOf = (message) => {
+  if (!message) return 'Message';
+  if (message.type === 'image') return 'Photo';
+  if (message.type === 'audio') return 'Voice message';
+  if (message.type === 'video') return 'Video';
+  if (message.type === 'file') return 'Attachment';
+  return message.text || 'Message';
 };
 
 export default function MessageBubble({
@@ -28,32 +43,119 @@ export default function MessageBubble({
   onJump,
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState(null);
   const [reactionsOpen, setReactionsOpen] = useState(false);
+  const [reactionPos, setReactionPos] = useState(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(message.text || '');
   const [saving, setSaving] = useState(false);
-  const wrapRef = useRef(null);
-  const textareaRef = useRef(null);
 
+  const wrapRef = useRef(null);
+  const menuRef = useRef(null);
+  const textareaRef = useRef(null);
+  const pressTimer = useRef(null);
+  const pressOrigin = useRef(null);
+
+  const closeAll = () => {
+    setMenuOpen(false);
+    setReactionsOpen(false);
+    setMenuPos(null);
+    setReactionPos(null);
+  };
+
+  // Tapping anywhere else closes the menu. The portal lives outside this
+  // component's DOM tree, so its own node has to be checked as well.
   useEffect(() => {
     if (!menuOpen && !reactionsOpen) return undefined;
+
     const onDown = (event) => {
-      if (wrapRef.current && !wrapRef.current.contains(event.target)) {
-        setMenuOpen(false);
-        setReactionsOpen(false);
-      }
+      if (wrapRef.current?.contains(event.target)) return;
+      if (menuRef.current?.contains(event.target)) return;
+      closeAll();
     };
+
+    const onScroll = () => closeAll();
+
     document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
+    document.addEventListener('touchstart', onDown, { passive: true });
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onScroll);
+
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('touchstart', onDown);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onScroll);
+    };
   }, [menuOpen, reactionsOpen]);
 
   useEffect(() => {
     if (editing) textareaRef.current?.focus();
   }, [editing]);
 
+  useEffect(() => () => clearTimeout(pressTimer.current), []);
+
+  // Position a floating panel next to this bubble, kept inside the viewport.
+  const placePanel = (height) => {
+    const anchor = wrapRef.current?.getBoundingClientRect();
+    if (!anchor) return null;
+
+    const width = Math.min(MENU_WIDTH, window.innerWidth - 16);
+    const preferredLeft = isOwn ? anchor.right - width : anchor.left;
+    const left = Math.min(Math.max(8, preferredLeft), window.innerWidth - width - 8);
+
+    let top = anchor.bottom + 8;
+    if (top + height > window.innerHeight - 8) {
+      top = Math.max(8, anchor.top - height - 8);
+    }
+
+    return { top, left, width };
+  };
+
+  const openMenu = () => {
+    setReactionPos(null);
+    setReactionsOpen(false);
+    setMenuPos(placePanel(MENU_HEIGHT));
+    setMenuOpen(true);
+  };
+
+  const openReactions = () => {
+    setMenuPos(null);
+    setMenuOpen(false);
+    setReactionPos(placePanel(REACTIONS_HEIGHT));
+    setReactionsOpen(true);
+  };
+
+  // Long press on a touch screen is the phone equivalent of hovering.
+  const startPress = (event) => {
+    if (event.pointerType !== 'touch') return;
+    pressOrigin.current = { x: event.clientX, y: event.clientY };
+    clearTimeout(pressTimer.current);
+    pressTimer.current = setTimeout(() => {
+      pressTimer.current = null;
+      openMenu();
+    }, 450);
+  };
+
+  const movePress = (event) => {
+    if (!pressTimer.current || !pressOrigin.current) return;
+    const dx = Math.abs(event.clientX - pressOrigin.current.x);
+    const dy = Math.abs(event.clientY - pressOrigin.current.y);
+    if (dx > 12 || dy > 12) {
+      clearTimeout(pressTimer.current);
+      pressTimer.current = null;
+    }
+  };
+
+  const endPress = () => {
+    clearTimeout(pressTimer.current);
+    pressTimer.current = null;
+    pressOrigin.current = null;
+  };
+
   const react = (emoji) => {
     onReact(message._id, emoji);
-    setReactionsOpen(false);
+    closeAll();
   };
 
   const saveEdit = async () => {
@@ -99,7 +201,11 @@ export default function MessageBubble({
   }
 
   return (
-    <div className={`bubble-row ${isOwn ? 'own' : 'other'}`} id={`msg-${message._id}`} ref={wrapRef}>
+    <div
+      className={`bubble-row ${isOwn ? 'own' : 'other'} ${menuOpen || reactionsOpen ? 'menu-open' : ''}`}
+      id={`msg-${message._id}`}
+      ref={wrapRef}
+    >
       {!isOwn && (
         <button className="bubble-avatar-btn" onClick={() => onOpenProfile?.(peer)} aria-label={`Open ${peer?.name}'s profile`}>
           <Avatar user={peer} size="xs" />
@@ -139,15 +245,24 @@ export default function MessageBubble({
                 <span className="quoted-author">
                   {String(message.replyTo.sender) === String(me?._id) ? 'You' : peer?.name}
                 </span>
-                <span className="quoted-text">
-                  {message.replyTo.type === 'image' ? 'Photo' : message.replyTo.text || 'Message'}
-                </span>
+                <span className="quoted-text">{previewOf(message.replyTo)}</span>
               </button>
             )}
 
             <div
               className={`bubble ${isOwn ? 'own' : ''}`}
               onDoubleClick={() => onReact(message._id, '❤️')}
+              onPointerDown={startPress}
+              onPointerMove={movePress}
+              onPointerUp={endPress}
+              onPointerCancel={endPress}
+              onPointerLeave={endPress}
+              onContextMenu={(event) => {
+                // A long press on Android also fires this; use it to open the
+                // same menu instead of the browser's own.
+                event.preventDefault();
+                openMenu();
+              }}
             >
               {message.type === 'image' && message.media?.url && (
                 <a
@@ -160,13 +275,33 @@ export default function MessageBubble({
                 </a>
               )}
 
+              {message.type === 'audio' && message.media?.url && (
+                <div className="bubble-audio">
+                  <audio controls preload="metadata" src={assetUrl(message.media.url)} />
+                  {message.media.duration ? (
+                    <span className="bubble-audio-duration">{formatDuration(message.media.duration)}</span>
+                  ) : null}
+                </div>
+              )}
+
               {message.text && <p className="bubble-text">{message.text}</p>}
 
               <span className="bubble-meta">
                 {message.edited && <span className="bubble-edited">edited</span>}
                 <span className="bubble-time">{clock(message.createdAt)}</span>
                 {isOwn &&
-                  (message.read ? (
+                  (message.pending ? (
+                    <svg className="tick pending" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-label="Sending">
+                      <circle cx="12" cy="12" r="9" />
+                      <path d="M12 7v5l3 2" />
+                    </svg>
+                  ) : message.failed ? (
+                    <svg className="tick failed" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-label="Not sent">
+                      <circle cx="12" cy="12" r="9" />
+                      <line x1="12" y1="8" x2="12" y2="13.5" />
+                      <line x1="12" y1="16.5" x2="12.01" y2="16.5" />
+                    </svg>
+                  ) : message.read ? (
                     <svg className="tick read" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
                       <polyline points="1 12 5 16 13 7" />
                       <polyline points="9 12 13 16 21 7" />
@@ -202,12 +337,7 @@ export default function MessageBubble({
             <button className="tool" onClick={() => react('❤️')} title="Love this" aria-label="React with a heart">
               ❤️
             </button>
-            <button
-              className="tool"
-              onClick={() => { setReactionsOpen((v) => !v); setMenuOpen(false); }}
-              title="React"
-              aria-label="Choose a reaction"
-            >
+            <button className="tool" onClick={openReactions} title="React" aria-label="Choose a reaction">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <circle cx="12" cy="12" r="10" />
                 <path d="M8 14s1.5 2 4 2 4-2 4-2" />
@@ -221,64 +351,106 @@ export default function MessageBubble({
                 <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
               </svg>
             </button>
-            <button
-              className="tool"
-              onClick={() => { setMenuOpen((v) => !v); setReactionsOpen(false); }}
-              title="More"
-              aria-label="More actions"
-            >
+            <button className="tool" onClick={openMenu} title="More" aria-label="More actions" aria-expanded={menuOpen}>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
                 <circle cx="5" cy="12" r="1.6" />
                 <circle cx="12" cy="12" r="1.6" />
                 <circle cx="19" cy="12" r="1.6" />
               </svg>
             </button>
-
-            {reactionsOpen && (
-              <div className={`reaction-bar ${isOwn ? 'right' : 'left'}`}>
-                {QUICK_REACTIONS.map((emoji) => (
-                  <button key={emoji} onClick={() => react(emoji)} aria-label={`React with ${emoji}`}>
-                    {emoji}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {menuOpen && (
-              <div className={`bubble-menu ${isOwn ? 'right' : 'left'}`}>
-                <button
-                  onClick={() => {
-                    setDraft(message.text || '');
-                    setEditing(true);
-                    setMenuOpen(false);
-                  }}
-                  disabled={!isOwn || message.type !== 'text'}
-                >
-                  Edit message
-                </button>
-                <button onClick={() => onReply(message)}>Reply</button>
-                {isOwn ? (
-                  <>
-                    <button className="danger" onClick={() => { onDelete(message._id, true); setMenuOpen(false); }}>
-                      Unsend for everyone
-                    </button>
-                    <button onClick={() => { onDelete(message._id, false); setMenuOpen(false); }}>
-                      Remove for me
-                    </button>
-                  </>
-                ) : (
-                  <button className="danger" onClick={() => { onDelete(message._id, false); setMenuOpen(false); }}>
-                    Remove for me
-                  </button>
-                )}
-                <button onClick={() => { onOpenProfile?.(author); setMenuOpen(false); }}>
-                  View profile
-                </button>
-              </div>
-            )}
           </div>
         )}
       </div>
+
+      {/* Floating panels live on <body> so no scroll container can clip them
+          and no later message can paint over them. */}
+      {reactionsOpen &&
+        reactionPos &&
+        createPortal(
+          <div
+            ref={menuRef}
+            className={`reaction-bar portal ${isOwn ? 'right' : 'left'}`}
+            style={{ top: reactionPos.top, left: reactionPos.left }}
+            role="menu"
+          >
+            {QUICK_REACTIONS.map((emoji) => (
+              <button key={emoji} onClick={() => react(emoji)} aria-label={`React with ${emoji}`}>
+                {emoji}
+              </button>
+            ))}
+          </div>,
+          document.body
+        )}
+
+      {menuOpen &&
+        menuPos &&
+        createPortal(
+          <div
+            ref={menuRef}
+            className={`bubble-menu portal ${isOwn ? 'right' : 'left'}`}
+            style={{ top: menuPos.top, left: menuPos.left, width: menuPos.width }}
+            role="menu"
+          >
+            <button
+              onClick={() => {
+                setDraft(message.text || '');
+                setEditing(true);
+                closeAll();
+              }}
+              disabled={!isOwn || message.type !== 'text'}
+            >
+              Edit message
+            </button>
+            <button
+              onClick={() => {
+                onReply(message);
+                closeAll();
+              }}
+            >
+              Reply
+            </button>
+            {isOwn ? (
+              <>
+                <button
+                  className="danger"
+                  onClick={() => {
+                    onDelete(message._id, true);
+                    closeAll();
+                  }}
+                >
+                  Unsend for everyone
+                </button>
+                <button
+                  onClick={() => {
+                    onDelete(message._id, false);
+                    closeAll();
+                  }}
+                >
+                  Remove for me
+                </button>
+              </>
+            ) : (
+              <button
+                className="danger"
+                onClick={() => {
+                  onDelete(message._id, false);
+                  closeAll();
+                }}
+              >
+                Remove for me
+              </button>
+            )}
+            <button
+              onClick={() => {
+                onOpenProfile?.(author);
+                closeAll();
+              }}
+            >
+              View profile
+            </button>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

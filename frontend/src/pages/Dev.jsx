@@ -76,6 +76,8 @@ export default function Dev() {
   const [messageUser, setMessageUser] = useState('');
 
   const [editor, setEditor] = useState(null); // { id, mode }
+  const [detail, setDetail] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(null);
   const [draftPassword, setDraftPassword] = useState('');
   const [savedPassword, setSavedPassword] = useState('');
   const [draft, setDraft] = useState({ name: '', username: '', email: '' });
@@ -209,6 +211,23 @@ export default function Dev() {
     setEditor(null);
     setDraftPassword('');
     setSavedPassword('');
+  };
+
+  // The full record for one account: stored hash, devices, chats.
+  const openDetail = async (target) => {
+    if (detail?.user?._id === target._id) {
+      setDetail(null);
+      return;
+    }
+    setDetailLoading(target._id);
+    try {
+      const { data } = await api.get(`/admin/users/${target._id}`);
+      setDetail(data);
+    } catch (err) {
+      toast(getErrorMessage(err));
+    } finally {
+      setDetailLoading(null);
+    }
   };
 
   const applyPassword = async (target) => {
@@ -360,7 +379,8 @@ export default function Dev() {
                 The server has no <code>ADMIN_EMAILS</code> value at all, so the console is locked for
                 everyone. Add your signup email to it, then restart: with Docker it lives in the project{' '}
                 <code>.env</code> and you run <code>docker compose up -d</code>; when the backend runs
-                directly it lives in <code>backend/.env</code>.
+                directly it lives in <code>backend/.env</code>. On Render, open the service{' '}
+                <strong> Environment</strong> page, add <code>ADMIN_EMAILS</code> and let it redeploy.
               </>
             ) : (
               <>
@@ -507,6 +527,18 @@ export default function Dev() {
                     <div>
                       <dt>Database</dt>
                       <dd>{overview?.system?.database || '—'}</dd>
+                    </div>
+                    <div>
+                      <dt>Push</dt>
+                      <dd>{overview?.system?.push || '—'}</dd>
+                    </div>
+                    <div>
+                      <dt>Email</dt>
+                      <dd>{overview?.system?.email || '—'}</dd>
+                    </div>
+                    <div>
+                      <dt>Admins</dt>
+                      <dd>{(overview?.system?.adminEmails || []).join(', ') || 'none configured'}</dd>
                     </div>
                   </dl>
 
@@ -655,6 +687,9 @@ export default function Dev() {
                     </div>
 
                     <div className="dev-user-actions">
+                      <button className="dev-btn" onClick={() => openDetail(row)} disabled={detailLoading === row._id}>
+                        {detailLoading === row._id ? 'Loading…' : 'Inspect'}
+                      </button>
                       <button className="dev-btn" onClick={() => openEditor(row, 'password')}>
                         Reset password
                       </button>
@@ -760,6 +795,96 @@ export default function Dev() {
                             </div>
                           </form>
                         )}
+                      </div>
+                    )}
+
+                    {detail?.user?._id === row._id && (
+                      <div className="dev-editor">
+                        <div className="dev-actions" style={{ justifyContent: 'space-between' }}>
+                          <h3>Full record · {detail.user.name}</h3>
+                          <button type="button" className="dev-btn" onClick={() => setDetail(null)}>
+                            Close
+                          </button>
+                        </div>
+
+                        <dl className="dev-kv">
+                          <div>
+                            <dt>User id</dt>
+                            <dd>
+                              <code>{detail.user._id}</code>
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>Email</dt>
+                            <dd>{detail.user.email}</dd>
+                          </div>
+                          <div>
+                            <dt>Password</dt>
+                            <dd>
+                              {detail.user.password.algorithm}
+                              {detail.user.password.cost ? ` · cost ${detail.user.password.cost}` : ''}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>Stored hash</dt>
+                            <dd>
+                              <code>{detail.user.password.preview}</code> · {detail.user.password.length} chars
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>Failed logins</dt>
+                            <dd>{detail.user.loginAttempts}</dd>
+                          </div>
+                          <div>
+                            <dt>Locked</dt>
+                            <dd>{detail.user.locked ? `until ${clock(detail.user.lockUntil)}` : 'no'}</dd>
+                          </div>
+                          <div>
+                            <dt>Sessions</dt>
+                            <dd>{detail.sessions.length}</dd>
+                          </div>
+                          <div>
+                            <dt>Messages</dt>
+                            <dd>{detail.user.messages}</dd>
+                          </div>
+                        </dl>
+
+                        <p className="dev-hint">
+                          A password is stored only as a one-way bcrypt hash, so the original text is
+                          not in the database and cannot be recovered — not by this console and not by
+                          you. If someone needs to get in, use <strong>Reset password</strong>: it sets a
+                          new password and signs their devices out.
+                        </p>
+
+                        <h3 className="dev-sub">Devices</h3>
+                        <ul className="dev-plain-list">
+                          {detail.sessions.map((session) => (
+                            <li key={session.id}>
+                              <div>
+                                <strong>{session.userAgent}</strong>
+                                <p>
+                                  {session.ip || 'unknown address'} · signed in {clock(session.createdAt)} · active{' '}
+                                  {ago(session.lastActive)}
+                                </p>
+                              </div>
+                            </li>
+                          ))}
+                          {!detail.sessions.length && <li className="dev-empty">No signed-in devices.</li>}
+                        </ul>
+
+                        <h3 className="dev-sub">Chats</h3>
+                        <ul className="dev-plain-list">
+                          {detail.conversations.map((chat) => (
+                            <li key={chat._id}>
+                              <div>
+                                <strong>{chat.peer?.name || 'Deleted account'}</strong>
+                                <p>{chat.peer?.email || '—'}</p>
+                              </div>
+                              <span className={`dev-badge ${chat.status}`}>{chat.status}</span>
+                            </li>
+                          ))}
+                          {!detail.conversations.length && <li className="dev-empty">No conversations.</li>}
+                        </ul>
                       </div>
                     )}
                   </li>

@@ -23,7 +23,9 @@ export default function CallOverlay() {
 
   const remoteRef = useRef(null);
   const localRef = useRef(null);
+  const remoteAudioRef = useRef(null);
   const [seconds, setSeconds] = useState(0);
+  const [soundBlocked, setSoundBlocked] = useState(false);
 
   useEffect(() => {
     if (remoteRef.current && remoteStream) remoteRef.current.srcObject = remoteStream;
@@ -32,6 +34,77 @@ export default function CallOverlay() {
   useEffect(() => {
     if (localRef.current && localStream) localRef.current.srcObject = localStream;
   }, [localStream, call?.status]);
+
+  // Voice calls have no <video> to carry the sound, so a dedicated audio
+  // element is bound to the remote stream. This is the piece that was missing:
+  // without it an audio call connected but stayed completely silent.
+  useEffect(() => {
+    const element = remoteAudioRef.current;
+    if (!element) return;
+    if (element.srcObject !== remoteStream) element.srcObject = remoteStream || null;
+    if (!remoteStream) return;
+
+    element.muted = false;
+    element.volume = 1;
+    element.play().then(
+      () => setSoundBlocked(false),
+      () => setSoundBlocked(true)
+    );
+  }, [remoteStream, call?.status]);
+
+  const resumeSound = () => {
+    const element = remoteAudioRef.current;
+    if (!element) return;
+    element.play().then(
+      () => setSoundBlocked(false),
+      () => setSoundBlocked(true)
+    );
+  };
+
+  // A soft ring while the call is being set up, so an incoming call is noticed
+  // even when the tab is behind another window.
+  useEffect(() => {
+    if (call?.status !== 'ringing') return undefined;
+
+    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtor) return undefined;
+
+    const context = new AudioCtor();
+    let stopped = false;
+
+    const beep = () => {
+      if (stopped || context.state === 'closed') return;
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      const now = context.currentTime;
+
+      oscillator.type = 'sine';
+      oscillator.frequency.setValueAtTime(call.direction === 'incoming' ? 880 : 520, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(0.16, now + 0.06);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.6);
+
+      oscillator.connect(gain);
+      gain.connect(context.destination);
+      oscillator.start(now);
+      oscillator.stop(now + 0.65);
+    };
+
+    context.resume?.().catch(() => {});
+    beep();
+    if (call.direction === 'incoming') navigator.vibrate?.([320, 220, 320]);
+
+    const timer = setInterval(() => {
+      beep();
+      if (call.direction === 'incoming') navigator.vibrate?.([320, 220, 320]);
+    }, 1800);
+
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      context.close?.().catch(() => {});
+    };
+  }, [call?.status, call?.callId, call?.direction]);
 
   useEffect(() => {
     if (call?.status !== 'active' && call?.status !== 'connecting') {
@@ -65,6 +138,9 @@ export default function CallOverlay() {
   return (
     <div className={`call-overlay ${isVideo && live ? 'call-overlay-video' : ''}`} role="dialog" aria-modal="true">
       <div className="call-card">
+        {/* Audio-only calls play through this element, hidden but active. */}
+        {!isVideo && <audio ref={remoteAudioRef} className="call-audio" autoPlay playsInline />}
+
         {isVideo && live ? (
           <div className="call-stage">
             <video ref={remoteRef} className="call-remote" autoPlay playsInline />
@@ -86,6 +162,11 @@ export default function CallOverlay() {
             <p className={`call-status ${error ? 'error' : ''}`}>{label}</p>
             {isVideo && (
               <video ref={remoteRef} className="call-remote-audio-only" autoPlay playsInline />
+            )}
+            {!isVideo && live && soundBlocked && (
+              <button type="button" className="call-audio-prompt" onClick={resumeSound}>
+                Tap to turn the sound on
+              </button>
             )}
           </div>
         )}

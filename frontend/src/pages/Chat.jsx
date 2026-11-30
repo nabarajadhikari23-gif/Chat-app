@@ -94,6 +94,38 @@ export default function Chat() {
       if (selectedRef.current && fromId === String(selectedRef.current._id)) {
         socket.emit('mark_read', { from: fromId });
       }
+
+      // The tab is in the background (or the phone screen is off): raise a
+      // system notification so the message is noticed without the app open.
+      if (document.hidden && fromId !== String(me?._id)) {
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          const body =
+            message.type === 'audio'
+              ? 'Voice message'
+              : message.type === 'image'
+                ? 'Photo'
+                : String(message.text || 'New message').slice(0, 120);
+          const title = message.senderProfile?.name || 'New message';
+          const options = { body, icon: '/icon-192.png', tag: `chat-${fromId}` };
+
+          // Phones only accept notifications through the service worker.
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.ready
+              .then((registration) => registration.showNotification(title, options))
+              .catch(() => {});
+          } else {
+            try {
+              const note = new Notification(title, options);
+              note.onclick = () => {
+                window.focus();
+                note.close();
+              };
+            } catch {
+              /* nothing else to fall back to */
+            }
+          }
+        }
+      }
     };
 
     const onRequest = ({ from }) => {
@@ -134,7 +166,7 @@ export default function Chat() {
       socket.off('request:cancelled', onCancelled);
       socket.off('messages_read', reloadSoon);
     };
-  }, [socket, reloadSoon, toast]);
+  }, [socket, reloadSoon, toast, me?._id]);
 
   // The tab title shows how many messages are waiting
   useEffect(() => {

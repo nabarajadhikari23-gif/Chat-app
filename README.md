@@ -141,6 +141,11 @@ Sign up normally first, then set the same address from the project root:
 npm run admin -- you@gmail.com
 ```
 
+On a hosted deployment the allow-list has to exist **on the server**, not only in your
+local file. On Render that means **Environment → Add Environment Variable →
+`ADMIN_EMAILS` = your signup address**, then a redeploy. With no value there, `/dev`
+says `ADMIN_NOT_CONFIGURED` and no account can get in, whatever the browser does.
+
 The script fills in any missing secrets beside it, writes `ADMIN_EMAILS` to both the root
 `.env` (used by Docker) and `backend/.env` (used by a local backend), and prints the one
 restart command left. Afterwards a **Developer console** link appears at the bottom of the
@@ -157,6 +162,11 @@ What it can do:
   verified); edit name, username and email; set a new password without knowing the old
   one (signs every device out and clears pending reset links); verify or unverify an email;
   clear a login lockout; sign out all devices; delete an account with its messages.
+- **Inspect** — one account's full record: email, user id, the stored bcrypt hash (shown as
+  a short preview with cost and length), failed-login counter, lockout time, every signed-in
+  device with its address and timestamps, and every conversation with its state. Passwords
+  are one-way hashes: the original text is not stored and cannot be read back by anyone,
+  including an admin. Use *Reset password* to give someone access.
 - **Conversations** — every contact request/chat link with its state, filterable, and a
   delete that removes the link and all messages between the two people.
 - **Messages** — the newest messages decrypted for inspection, filterable by user id, with
@@ -201,7 +211,8 @@ What the code actually does:
 - **At rest**: message bodies are encrypted with AES-256-GCM before they are written.
   Passwords are hashes, never ciphertext. Profile pictures are served with `nosniff` and
   random file names, and only image MIME types are accepted.
-- **Rate limits**: signup, login, password reset, search and message sending.
+- **Rate limits**: signup, login, password reset, search, message sending, uploads,
+  reactions and push subscriptions.
 - **Headers**: Helmet with a strict CSP (`script-src 'self'`, no framing, no referrer).
 
 What it does *not* claim:
@@ -223,12 +234,50 @@ What it does *not* claim:
 - No push notifications; unread counts live in the tab title and sidebar.
 - There is no automated test suite in the repository.
 
+## Notifications and calls while the app is closed
+
+Messages and incoming calls can reach a phone even when the app is not open, or while
+the screen is locked. This uses Web Push, so it needs two things:
+
+1. A VAPID key pair on the backend. Print one with:
+
+   ```bash
+   node scripts/gen-vapid.mjs
+   ```
+
+   Put `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` into the backend
+   environment (on Render: **Environment**), then redeploy. Leave them empty and the
+   app still runs, just without push.
+2. HTTPS. Notifications are blocked on plain HTTP except on `localhost`.
+
+Then open **Settings → Privacy → Phone and lock-screen alerts → Turn on**, and allow
+notifications. Each device registers itself, so every phone has to do this once.
+
+An incoming call also rings with a tone and vibration while the tab is open. Tapping a
+notification focuses the app; it does not answer the call for you.
+
 ## Making it a phone app
 
-The site already ships a web app manifest and icons, so on a phone you can use
-**Add to Home Screen** and it opens full screen (HTTPS required).
+Two options.
 
-A store app would wrap the built frontend with
-[Capacitor](https://capacitorjs.com/). Inside a native shell the page and API have
-different origins, so switch the session JWT to an `Authorization` header and pass it in
-the Socket.io `auth` option. That touches roughly five files and is not done here.
+**Install it from the browser** (works today, recommended). The site ships a web app
+manifest, icons and a service worker. On a phone use the browser's **Add to Home
+Screen** / **Install app**; it then opens full screen with its own icon, and it is the
+only way to get lock-screen notifications on iOS.
+
+**Build a native shell** with [Capacitor](https://capacitorjs.com/) (already configured
+in `frontend/capacitor.config.json`). It points at the deployed site, so the session
+cookie and everything else keep working exactly as in the browser:
+
+```bash
+cd frontend
+npm install
+npx cap add android      # and/or: npx cap add ios
+npm run cap:sync
+npm run cap:android      # opens Android Studio to build/run
+```
+
+Android Studio (or Xcode on a Mac) is required for the actual APK/IPA and signing; the
+commands above only prepare the project. Native push on a store build needs FCM/APNs
+through a Capacitor push plugin — the Web Push above covers the installed-PWA case and
+the browser without any of that setup.

@@ -4,12 +4,18 @@ import jwt from 'jsonwebtoken';
 import Message from '../models/Message.js';
 import User from '../models/User.js';
 import { getRelationship } from '../utils/relationship.js';
+import { sendPushToUser } from '../utils/push.js';
 
 let io;
 // userId -> open connection count (several tabs are one person)
 const onlineUsers = new Map();
-// userId -> { peerId, callId, startedAt } while a call is in progress
+// userId -> call details while a call is ringing or in progress. The offer is
+// kept here so a call can be handed to the callee even if their phone was
+// asleep, locked or the app was closed when it arrived.
 const activeCalls = new Map();
+
+// How long a call keeps ringing, on both sides.
+const RING_WINDOW_MS = 60 * 1000;
 
 const readToken = (socket) => {
   const fromAuth = socket.handshake.auth?.token;
@@ -23,6 +29,23 @@ const endCallFor = (userId) => {
   if (!call) return null;
   activeCalls.delete(String(userId));
   activeCalls.delete(String(call.peerId));
+  return call;
+};
+
+// The call this person is being rung for right now, if it has not expired.
+// Expired entries are cleaned up as they are found so a dead caller cannot
+// leave a ghost call behind.
+const pendingCallFor = (userId) => {
+  const call = activeCalls.get(String(userId));
+  if (!call) return null;
+
+  if (Date.now() - call.startedAt > RING_WINDOW_MS) {
+    endCallFor(userId);
+    return null;
+  }
+
+  // Only the person being called can have a call replayed to them.
+  if (String(call.calleeId) !== String(userId)) return null;
   return call;
 };
 
@@ -115,18 +138,62 @@ export const initSocket = (server, allowedOrigins) => {
           return socket.emit('call:failed', { reason: 'already_in_call', to });
         }
 
-        activeCalls.set(userId, { peerId: String(to), callId, startedAt: Date.now() });
-        activeCalls.set(String(to), { peerId: userId, callId, startedAt: Date.now() });
+        const kind = callType === 'video' ? 'video' : 'audio';
+        const startedAt = Date.now();
+
+        // Everything needed to rebuild this call is stored, not just its id.
+        const details = {
+          callId,
+          callType: kind,
+          offer,
+          from: socket.profile,
+          callerId: userId,
+          calleeId: String(to),
+          startedAt,
+        };
+        activeCalls.set(userId, { ...details, peerId: String(to) });
+        activeCalls.set(String(to), { ...details, peerId: userId });
 
         io.to(`user:${to}`).emit('call:incoming', {
           from: socket.profile,
-          callType: callType === 'video' ? 'video' : 'audio',
+          callType: kind,
           offer,
           callId,
+          startedAt,
         });
         socket.emit('call:ringing', { to, callId });
+
+        // Reaches the phone even when the app is closed or the screen is locked.
+        sendPushToUser(to, {
+          title: `Incoming ${kind} call`,
+          body: `${socket.profile.name} is calling you`,
+          tag: `call-${callId}`,
+          urgency: 'high',
+          requireInteraction: true,
+          data: { type: 'call', from: userId, callId, url: '/' },
+        }).catch(() => {});
       } catch (err) {
         console.error('call:start failed:', err.message);
+      }
+    });
+
+    // A phone that was locked when the call arrived missed the live event.
+    // When the app opens (or the socket reconnects) it asks for the call that
+    // is still ringing and gets the original offer back, so it can be
+    // answered exactly like a live one.
+    socket.on('call:pending', () => {
+      try {
+        const call = pendingCallFor(userId);
+        if (!call) return;
+        socket.emit('call:incoming', {
+          from: call.from,
+          callType: call.callType,
+          offer: call.offer,
+          callId: call.callId,
+          startedAt: call.startedAt,
+        });
+      } catch (err) {
+        console.error('call:pending failed:', err.message);
       }
     });
 

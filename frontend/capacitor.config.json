@@ -1,0 +1,17 @@
+{
+  "appId": "com.mazezimo.chat",
+  "appName": "Chat",
+  "webDir": "dist",
+  "backgroundColor": "#0f766e",
+  "android": {
+    "allowMixedContent": false
+  },
+  "ios": {
+    "contentInset": "always"
+  },
+  "server": {
+    "url": "https://chat-app-w6kd.onrender.com",
+    "cleartext": false,
+    "allowNavigation": ["chat-app-w6kd.onrender.com"]
+  }
+}

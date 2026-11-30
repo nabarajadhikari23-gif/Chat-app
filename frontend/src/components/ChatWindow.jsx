@@ -12,6 +12,14 @@ import '../styles/ChatWindow.css';
 const appendOnce = (list, message) =>
   list.some((item) => item._id === message._id) ? list : [...list, message];
 
+// Swaps the placeholder bubble for the copy the server saved. The socket may
+// have delivered it first, so the saved id is checked before appending.
+const settle = (list, tempId, saved) => {
+  const withoutTemp = list.filter((item) => item._id !== tempId);
+  if (withoutTemp.some((item) => item._id === saved._id)) return withoutTemp;
+  return [...withoutTemp, saved];
+};
+
 const dayLabel = (dateString) => {
   const date = new Date(dateString);
   const today = new Date();
@@ -46,6 +54,7 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
   const [requestId, setRequestId] = useState(chatUser.requestId || null);
   const [typing, setTyping] = useState(false);
   const [replyingTo, setReplyingTo] = useState(null);
+  const [replyTick, setReplyTick] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
 
   const bottomRef = useRef(null);
@@ -201,9 +210,60 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages.length, typing, loading]);
 
-  const sendText = async (text) => {
+  // The bubble appears the instant you press send and the network work happens
+  // behind it, so sending feels instant instead of waiting for a round trip.
+  const sendText = (text) => {
+    const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const replySnapshot = replyingTo;
+
+    stickToBottom.current = true;
+    setMessages((prev) => [
+      ...prev,
+      {
+        _id: tempId,
+        sender: me._id,
+        receiver: peerId,
+        text,
+        type: 'text',
+        media: null,
+        reactions: [],
+        read: false,
+        pending: true,
+        createdAt: new Date().toISOString(),
+        replyTo: replySnapshot
+          ? {
+              _id: replySnapshot._id,
+              text: replySnapshot.text || '',
+              sender: replySnapshot.sender,
+              type: replySnapshot.type,
+            }
+          : null,
+      },
+    ]);
+    setReplyingTo(null);
+
+    (async () => {
+      try {
+        const payload = { text };
+        if (replySnapshot) payload.replyTo = replySnapshot._id;
+        const { data } = await api.post(`/messages/send/${peerId}`, payload);
+        setMessages((prev) => settle(prev, tempId, data.message));
+        setRequestState(data.requestState);
+        onMessageSent?.(data.message, peerId);
+      } catch (err) {
+        setMessages((prev) =>
+          prev.map((m) => (m._id === tempId ? { ...m, pending: false, failed: true } : m))
+        );
+        toast(getErrorMessage(err, 'Could not send the message'));
+      }
+    })();
+
+    return Promise.resolve(true);
+  };
+
+  const sendMedia = async (media, fallback) => {
     try {
-      const payload = { text };
+      const payload = { media, text: '' };
       if (replyingTo) payload.replyTo = replyingTo._id;
       const { data } = await api.post(`/messages/send/${peerId}`, payload);
       stickToBottom.current = true;
@@ -213,7 +273,7 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
       onMessageSent?.(data.message, peerId);
       return true;
     } catch (err) {
-      toast(getErrorMessage(err, 'Could not send the message'));
+      toast(getErrorMessage(err, fallback));
       return false;
     }
   };
@@ -223,23 +283,34 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
       const form = new FormData();
       form.append('file', file);
       const { data: uploaded } = await api.post('/messages/upload', form);
-      const payload = {
-        media: { ...uploaded, type: 'image' },
-        text: '',
-      };
-      if (replyingTo) payload.replyTo = replyingTo._id;
-      const { data } = await api.post(`/messages/send/${peerId}`, payload);
-      stickToBottom.current = true;
-      setMessages((prev) => appendOnce(prev, data.message));
-      setRequestState(data.requestState);
-      setReplyingTo(null);
-      onMessageSent?.(data.message, peerId);
-      return true;
+      return await sendMedia({ ...uploaded, type: 'image' }, 'Could not send the picture');
     } catch (err) {
       toast(getErrorMessage(err, 'Could not send the picture'));
       return false;
     }
   };
+
+  const sendVoice = async (file, duration) => {
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      form.append('duration', String(duration || 0));
+      const { data: uploaded } = await api.post('/messages/upload/voice', form);
+      return await sendMedia(
+        { ...uploaded, type: 'audio', duration: duration || uploaded.duration || 0 },
+        'Could not send the voice message'
+      );
+    } catch (err) {
+      toast(getErrorMessage(err, 'Could not send the voice message'));
+      return false;
+    }
+  };
+
+  // Reply opens the composer with the cursor already in it.
+  const startReply = useCallback((message) => {
+    setReplyingTo(message);
+    setReplyTick((tick) => tick + 1);
+  }, []);
 
   const editMessage = async (messageId, text) => {
     try {
@@ -483,7 +554,7 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
                   isOwn={String(message.sender) === String(me._id)}
                   me={me}
                   peer={peer}
-                  onReply={setReplyingTo}
+                  onReply={startReply}
                   onReact={react}
                   onEdit={editMessage}
                   onDelete={deleteMessage}
@@ -525,7 +596,10 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
       <MessageInput
         onSend={sendText}
         onSendImage={sendImage}
+        onSendVoice={sendVoice}
         onTypingChange={onTypingChange}
+        onError={toast}
+        focusKey={replyingTo ? replyTick : null}
         disabled={composerDisabled}
         placeholder={requestState === 'accepted' ? 'Write a message' : 'Send your message request'}
       />

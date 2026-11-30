@@ -90,6 +90,30 @@
 .call-local.hidden { display: none; }
 .call-remote-audio-only { display: none; }
 
+/* Audio-only calls play through this element. It must stay in the document
+   (not display:none) so the browser keeps decoding it. */
+.call-audio {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  left: -9999px;
+}
+
+.call-audio-prompt {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0.9rem auto 0;
+  background: rgba(255, 255, 255, 0.16);
+  color: #f2f6fa;
+  border-radius: 999px;
+  padding: 0.45rem 0.95rem;
+  font-size: 0.82rem;
+}
+.call-audio-prompt:hover { background: rgba(255, 255, 255, 0.26); }
+
 .call-topbar {
   position: absolute;
   top: 0;

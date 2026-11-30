@@ -14,6 +14,7 @@ import userRoutes from './routes/userRoutes.js';
 import messageRoutes from './routes/messageRoutes.js';
 import contactRoutes from './routes/contactRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
+import pushRoutes from './routes/pushRoutes.js';
 import { initSocket } from './socket/socket.js';
 import { sanitizeRequest, enforceSameOrigin } from './middleware/security.js';
 import { uploadRoot } from './controllers/uploadController.js';
@@ -47,7 +48,9 @@ app.use(
         // React writes style attributes, so inline styles have to be allowed
         styleSrc: ["'self'", "'unsafe-inline'"],
         imgSrc: ["'self'", 'data:', 'blob:', ...allowedOrigins],
-        mediaSrc: ["'self'", 'blob:'],
+        // Voice notes and call audio are served by the API, which may sit on
+        // another origin during local development.
+        mediaSrc: ["'self'", 'blob:', ...allowedOrigins],
         fontSrc: ["'self'", 'data:'],
         connectSrc: ["'self'", ...allowedOrigins, ...wsOrigins],
         upgradeInsecureRequests: isProd ? [] : null,
@@ -81,6 +84,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/messages', messageRoutes);
 app.use('/api/contacts', contactRoutes);
+app.use('/api/push', pushRoutes);
 // Developer console: every request is checked against ADMIN_EMAILS
 app.use('/api/admin', adminRoutes);
 
@@ -100,7 +104,7 @@ app.use((req, res) => res.status(404).json({ message: 'Route not found' }));
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
   if (err?.code === 'LIMIT_FILE_SIZE') {
-    return res.status(413).json({ message: 'That image is larger than 5 MB' });
+    return res.status(413).json({ message: 'That file is larger than 8 MB' });
   }
   if (err?.status && err.status < 500) {
     return res.status(err.status).json({ message: err.message });
