@@ -57,7 +57,9 @@ export const getOverview = async (req, res) => {
 
     const peerIds = new Set([...lastByPeer.keys()]);
     for (const [peer, row] of relationByPeer) {
-      if (row.status === 'accepted') peerIds.add(peer);
+      // A request sent from a profile has no message behind it yet; it still has
+      // to reach the other person, otherwise it can never be accepted.
+      if (row.status === 'accepted' || row.status === 'pending') peerIds.add(peer);
     }
 
     const users = await User.find({ _id: { $in: [...peerIds] } })
@@ -106,7 +108,7 @@ export const getOverview = async (req, res) => {
         const mine = String(row.from) === String(me);
         if (mine) {
           chats.push({ ...base, requestState: 'request_sent' });
-        } else if (last) {
+        } else {
           requests.push({
             ...base,
             requestState: 'request_received',

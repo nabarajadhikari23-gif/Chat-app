@@ -11,6 +11,17 @@ const emitBoth = (a, b, event, payload) => {
   io.to(`user:${b}`).emit(event, payload);
 };
 
+// Accept/decline/withdraw are addressed by request id. Older clients sent the
+// other person's id instead, which only ever answered "Request not found", so
+// both ids are accepted. `mine` says which side of the row belongs to the caller.
+const findPendingRequest = async (meId, id, mine) => {
+  const owner = mine === 'to' ? { to: meId } : { from: meId };
+  const byId = await ContactRequest.findOne({ _id: id, status: 'pending', ...owner });
+  if (byId) return byId;
+  const peer = mine === 'to' ? { from: id } : { to: id };
+  return ContactRequest.findOne({ ...peer, status: 'pending', ...owner });
+};
+
 // POST /api/contacts/request
 export const sendContactRequest = async (req, res) => {
   try {
@@ -77,7 +88,7 @@ export const getContactRequests = async (req, res) => {
       .sort({ createdAt: -1 })
       .lean();
 
-    const requests = rows.map((row) => ({
+    const requests = rows.filter((row) => row.from).map((row) => ({
       _id: row._id,
       message: row.message,
       createdAt: row.createdAt,
@@ -117,7 +128,7 @@ export const acceptContactRequest = async (req, res) => {
     const { id } = req.params;
     if (!isValidObjectId(id)) return res.status(400).json({ message: 'Invalid request' });
 
-    const request = await ContactRequest.findOne({ _id: id, to: req.user._id, status: 'pending' });
+    const request = await findPendingRequest(req.user._id, id, 'to');
     if (!request) return res.status(404).json({ message: 'Request not found' });
 
     request.status = 'accepted';
@@ -155,7 +166,7 @@ export const declineContactRequest = async (req, res) => {
     const { id } = req.params;
     if (!isValidObjectId(id)) return res.status(400).json({ message: 'Invalid request' });
 
-    const request = await ContactRequest.findOne({ _id: id, to: req.user._id, status: 'pending' });
+    const request = await findPendingRequest(req.user._id, id, 'to');
     if (!request) return res.status(404).json({ message: 'Request not found' });
 
     request.status = 'declined';
@@ -177,7 +188,7 @@ export const cancelContactRequest = async (req, res) => {
     const { id } = req.params;
     if (!isValidObjectId(id)) return res.status(400).json({ message: 'Invalid request' });
 
-    const request = await ContactRequest.findOne({ _id: id, from: req.user._id, status: 'pending' });
+    const request = await findPendingRequest(req.user._id, id, 'from');
     if (!request) return res.status(404).json({ message: 'Request not found' });
 
     // Messages sent with the request go with it
@@ -210,7 +221,7 @@ export const getContacts = async (req, res) => {
       .populate('to', 'name username avatar bio isOnline lastSeen settings.showOnlineStatus')
       .lean();
 
-    const contacts = rows.map((row) => {
+    const contacts = rows.filter((row) => row.from && row.to).map((row) => {
       const other = String(row.from._id) === String(req.user._id) ? row.to : row.from;
       const showStatus = other.settings?.showOnlineStatus !== false;
       return {

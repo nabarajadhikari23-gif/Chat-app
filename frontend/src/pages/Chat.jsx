@@ -34,6 +34,7 @@ export default function Chat() {
   const [searching, setSearching] = useState(false);
 
   const reloadTimer = useRef(null);
+  const respondingRef = useRef(new Set());
   const selectedRef = useRef(null);
   const dataRef = useRef(data);
   selectedRef.current = selected;
@@ -208,15 +209,23 @@ export default function Chat() {
 
   const respondToRequest = useCallback(
     async (request, action) => {
+      // `_id` is the other person; the API wants the request row stored beside it.
+      const requestId = request.requestId || request._id;
+      if (!requestId || respondingRef.current.has(requestId)) return;
+      respondingRef.current.add(requestId);
       try {
-        await api.patch(`/contacts/requests/${request._id}/${action}`);
+        await api.patch(`/contacts/requests/${requestId}/${action}`);
         toast(action === 'accept' ? 'Request accepted' : 'Request declined', 'success');
         if (action === 'accept') {
-          openChat({ ...request, requestState: 'accepted', requestId: request._id });
+          openChat({ ...request, requestState: 'accepted', requestId });
         }
         loadOverview();
       } catch (err) {
         toast(getErrorMessage(err));
+        // The row may already have been answered in another tab or device
+        if (err.response?.status === 404) loadOverview();
+      } finally {
+        respondingRef.current.delete(requestId);
       }
     },
     [loadOverview, openChat, toast]
