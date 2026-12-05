@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import api, { getErrorMessage } from '../api/axios.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useSocket } from '../context/SocketContext.jsx';
@@ -18,6 +18,20 @@ const settle = (list, tempId, saved) => {
   const withoutTemp = list.filter((item) => item._id !== tempId);
   if (withoutTemp.some((item) => item._id === saved._id)) return withoutTemp;
   return [...withoutTemp, saved];
+};
+
+// A conversation that was open before is painted straight from here, so
+// switching between people is instant; the server copy quietly replaces it.
+const THREAD_CACHE_LIMIT = 12;
+const threadCache = new Map();
+
+const rememberThread = (peerId, entry) => {
+  if (!peerId) return;
+  threadCache.delete(peerId);
+  threadCache.set(peerId, entry);
+  while (threadCache.size > THREAD_CACHE_LIMIT) {
+    threadCache.delete(threadCache.keys().next().value);
+  }
 };
 
 const dayLabel = (dateString) => {
@@ -45,13 +59,19 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
   const { socket, onlineUsers, userStatus } = useSocket();
   const toast = useToast();
 
-  const [peer, setPeer] = useState(chatUser);
-  const [messages, setMessages] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [hasMore, setHasMore] = useState(false);
+  // Read once when the thread mounts: a conversation opened before starts from
+  // the cached copy instead of an empty pane and a spinner.
+  const cached = threadCache.get(chatUser._id);
+
+  const [peer, setPeer] = useState(cached?.peer || chatUser);
+  const [messages, setMessages] = useState(cached?.messages || []);
+  const [loading, setLoading] = useState(!cached);
+  const [hasMore, setHasMore] = useState(cached?.hasMore || false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [requestState, setRequestState] = useState(chatUser.requestState || 'accepted');
-  const [requestId, setRequestId] = useState(chatUser.requestId || null);
+  const [requestState, setRequestState] = useState(
+    cached?.requestState || chatUser.requestState || 'accepted'
+  );
+  const [requestId, setRequestId] = useState(cached ? cached.requestId : chatUser.requestId || null);
   const [typing, setTyping] = useState(false);
   const [replyingTo, setReplyingTo] = useState(null);
   const [replyTick, setReplyTick] = useState(0);
@@ -65,7 +85,8 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
   // Refs keep live updates from tearing down listeners or refetching the thread
   const socketRef = useRef(socket);
   const latest = useRef({});
-  const loadedRef = useRef(false);
+  const loadedRef = useRef(Boolean(cached));
+  const firstPaint = useRef(true);
   const stickToBottom = useRef(true);
   const suppressAutoScroll = useRef(false);
   socketRef.current = socket;
@@ -90,6 +111,14 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
       loadedRef.current = true;
       socketRef.current?.emit('mark_read', { from: peerId });
     } catch (err) {
+      const status = err.response?.status;
+      // The conversation was blocked or deleted since it was cached: drop the
+      // copy and leave instead of showing messages that are no longer allowed.
+      if (status === 403 || status === 404) {
+        threadCache.delete(peerId);
+        latest.current.onBack?.();
+        return;
+      }
       latest.current.toast?.(getErrorMessage(err, 'Could not open this conversation'));
       if (!loadedRef.current) latest.current.onBack?.();
     } finally {
@@ -100,6 +129,12 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
   useEffect(() => {
     loadMessages();
   }, [loadMessages]);
+
+  // Keep the cached copy in step with what is on screen.
+  useEffect(() => {
+    if (!loadedRef.current) return;
+    rememberThread(peerId, { messages, hasMore, peer, requestState, requestId });
+  }, [messages, hasMore, peer, requestState, requestId, peerId]);
 
   // Real-time updates for the open conversation
   useEffect(() => {
@@ -199,15 +234,20 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
     return () => document.removeEventListener('mousedown', onDown);
   }, [menuOpen]);
 
-  // Jump to the newest message, but never yank the view while reading history
+  // Jump to the newest message, but never yank the view while reading history.
+  // The first paint jumps instead of gliding: a long thread scrolling itself
+  // down is what made opening a chat feel like buffering.
   useEffect(() => {
     if (loading) return;
     if (suppressAutoScroll.current) {
       suppressAutoScroll.current = false;
+      firstPaint.current = false;
       return;
     }
     if (!stickToBottom.current) return;
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    const behavior = firstPaint.current ? 'auto' : 'smooth';
+    firstPaint.current = false;
+    bottomRef.current?.scrollIntoView({ behavior, block: 'end' });
   }, [messages.length, typing, loading]);
 
   // The bubble appears the instant you press send and the network work happens
@@ -312,54 +352,68 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
     setReplyTick((tick) => tick + 1);
   }, []);
 
-  const editMessage = async (messageId, text) => {
-    try {
-      const { data } = await api.patch(`/messages/${messageId}`, { text });
-      setMessages((prev) =>
-        prev.map((m) => (m._id === messageId ? { ...m, text: data.message.text, edited: true } : m))
-      );
-      return true;
-    } catch (err) {
-      toast(getErrorMessage(err));
-      return false;
-    }
-  };
+  // Stable handlers keep every bubble from repainting when the thread does.
+  const editMessage = useCallback(
+    async (messageId, text) => {
+      try {
+        const { data } = await api.patch(`/messages/${messageId}`, { text });
+        setMessages((prev) =>
+          prev.map((m) => (m._id === messageId ? { ...m, text: data.message.text, edited: true } : m))
+        );
+        return true;
+      } catch (err) {
+        toast(getErrorMessage(err));
+        return false;
+      }
+    },
+    [toast]
+  );
 
-  const deleteMessage = async (messageId, forEveryone) => {
-    try {
-      await api.delete(`/messages/${messageId}`, { data: { forEveryone } });
-      setMessages((prev) =>
-        forEveryone
-          ? prev.map((m) => (m._id === messageId ? { ...m, deleted: true, text: '', media: null, reactions: [] } : m))
-          : prev.filter((m) => m._id !== messageId)
-      );
-    } catch (err) {
-      toast(getErrorMessage(err));
-    }
-  };
+  const deleteMessage = useCallback(
+    async (messageId, forEveryone) => {
+      try {
+        await api.delete(`/messages/${messageId}`, { data: { forEveryone } });
+        setMessages((prev) =>
+          forEveryone
+            ? prev.map((m) =>
+                m._id === messageId ? { ...m, deleted: true, text: '', media: null, reactions: [] } : m
+              )
+            : prev.filter((m) => m._id !== messageId)
+        );
+      } catch (err) {
+        toast(getErrorMessage(err));
+      }
+    },
+    [toast]
+  );
 
-  const react = async (messageId, emoji) => {
-    // Optimistic so the tap feels immediate
-    setMessages((prev) =>
-      prev.map((m) => {
-        if (m._id !== messageId) return m;
-        const list = m.reactions || [];
-        const mine = list.find((r) => String(r.user) === String(me._id) && r.emoji === emoji);
-        return {
-          ...m,
-          reactions: mine
-            ? list.filter((r) => r !== mine)
-            : [...list, { user: me._id, emoji }],
-        };
-      })
-    );
-    try {
-      const { data } = await api.post(`/messages/${messageId}/react`, { emoji });
-      setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: data.reactions } : m)));
-    } catch (err) {
-      toast(getErrorMessage(err));
-    }
-  };
+  const react = useCallback(
+    async (messageId, emoji) => {
+      // Optimistic so the tap feels immediate
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m._id !== messageId) return m;
+          const list = m.reactions || [];
+          const mine = list.find((r) => String(r.user) === String(me._id) && r.emoji === emoji);
+          return {
+            ...m,
+            reactions: mine
+              ? list.filter((r) => r !== mine)
+              : [...list, { user: me._id, emoji }],
+          };
+        })
+      );
+      try {
+        const { data } = await api.post(`/messages/${messageId}/react`, { emoji });
+        setMessages((prev) =>
+          prev.map((m) => (m._id === messageId ? { ...m, reactions: data.reactions } : m))
+        );
+      } catch (err) {
+        toast(getErrorMessage(err));
+      }
+    },
+    [me._id, toast]
+  );
 
   const acceptRequest = async () => {
     if (!requestId) return;
@@ -418,24 +472,28 @@ export default function ChatWindow({ chatUser, onBack, onMessageSent, onOpenProf
     }
   };
 
-  const jumpTo = (messageId) => {
+  const jumpTo = useCallback((messageId) => {
     const node = document.getElementById(`msg-${messageId}`);
     if (!node) return;
     node.scrollIntoView({ behavior: 'smooth', block: 'center' });
     node.classList.add('flash');
     setTimeout(() => node.classList.remove('flash'), 1200);
-  };
+  }, []);
 
   const onTypingChange = (isTyping) => {
     socket?.emit(isTyping ? 'typing' : 'stop_typing', { to: peerId });
   };
 
-  const groups = messages.reduce((acc, message) => {
-    const label = dayLabel(message.createdAt);
-    if (!acc[label]) acc[label] = [];
-    acc[label].push(message);
-    return acc;
-  }, {});
+  const groups = useMemo(
+    () =>
+      messages.reduce((acc, message) => {
+        const label = dayLabel(message.createdAt);
+        if (!acc[label]) acc[label] = [];
+        acc[label].push(message);
+        return acc;
+      }, {}),
+    [messages]
+  );
 
   return (
     <section className="chat-window">

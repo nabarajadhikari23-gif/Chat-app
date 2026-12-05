@@ -93,21 +93,31 @@ export const getMessages = async (req, res) => {
       if (!Number.isNaN(date.getTime())) query.createdAt = { $lt: date };
     }
 
-    // Opening a conversation marks their messages as read. Done before reading so the
-    // response already carries the correct flags.
-    const updated = await Message.updateMany(
-      { sender: userId, receiver: req.user._id, read: false },
-      { $set: { read: true, readAt: new Date() } }
-    );
-
-    const rows = await Message.find(query)
-      .sort({ createdAt: -1 })
-      .limit(PAGE_SIZE + 1)
-      .populate('replyTo', 'text sender deleted type');
+    // Opening a conversation marks their messages as read. Both database calls
+    // go out together instead of one after the other, which halves the wait.
+    const [updated, rows] = await Promise.all([
+      Message.updateMany(
+        { sender: userId, receiver: req.user._id, read: false },
+        { $set: { read: true, readAt: new Date() } }
+      ),
+      Message.find(query)
+        .select('-deletedFor -readAt')
+        .sort({ createdAt: -1 })
+        .limit(PAGE_SIZE + 1)
+        .populate('replyTo', 'text sender deleted type')
+        .lean(),
+    ]);
 
     const hasMore = rows.length > PAGE_SIZE;
     const page = hasMore ? rows.slice(0, PAGE_SIZE) : rows;
-    const messages = page.reverse().map((m) => shape(m, req.user._id, peer.settings?.readReceipts !== false));
+    const peerAllowsReceipts = peer.settings?.readReceipts !== false;
+    const messages = page.reverse().map((m) => {
+      const shaped = shape(m, req.user._id, peerAllowsReceipts);
+      // Everything from the other person is read once the thread is open,
+      // including the rows this request just updated.
+      if (String(m.receiver) === String(req.user._id)) shaped.read = true;
+      return shaped;
+    });
 
     if (updated.modifiedCount) {
       getIO().to(`user:${userId}`).emit('messages_read', {

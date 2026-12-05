@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Avatar from './Avatar.jsx';
 import { assetUrl } from '../api/axios.js';
@@ -30,7 +30,7 @@ const previewOf = (message) => {
   return message.text || 'Message';
 };
 
-export default function MessageBubble({
+function MessageBubble({
   message,
   isOwn,
   me,
@@ -454,5 +454,9 @@ export default function MessageBubble({
     </div>
   );
 }
+
+// A bubble only repaints when its own message or handlers change, so a long
+// thread stays smooth while typing indicators and presence keep updating.
+export default memo(MessageBubble);
 
 export { formatSize };

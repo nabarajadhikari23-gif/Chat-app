@@ -40,14 +40,29 @@ export default function Chat() {
   selectedRef.current = selected;
   dataRef.current = data;
 
+  const overviewRef = useRef(null);
+
+  // Only one overview request is in flight at a time: several socket events in
+  // a row used to stack up identical queries.
   const loadOverview = useCallback(async () => {
+    if (overviewRef.current) return overviewRef.current;
+
+    const request = (async () => {
+      try {
+        const { data: payload } = await api.get('/users/overview');
+        setData(payload);
+      } catch (err) {
+        if (err.response?.status !== 401) toast(getErrorMessage(err, 'Could not load your chats'));
+      } finally {
+        setLoading(false);
+      }
+    })();
+
+    overviewRef.current = request;
     try {
-      const { data: payload } = await api.get('/users/overview');
-      setData(payload);
-    } catch (err) {
-      if (err.response?.status !== 401) toast(getErrorMessage(err, 'Could not load your chats'));
+      await request;
     } finally {
-      setLoading(false);
+      overviewRef.current = null;
     }
   }, [toast]);
 
@@ -61,6 +76,60 @@ export default function Chat() {
   }, [loadOverview]);
 
   useEffect(() => () => clearTimeout(reloadTimer.current), []);
+
+  // One row changes instead of the whole sidebar being fetched again.
+  const applyIncomingMessage = useCallback(
+    (message) => {
+      const fromId = String(message.sender);
+      const existing = dataRef.current.chats.find((chat) => String(chat._id) === fromId);
+      const open = selectedRef.current && String(selectedRef.current._id) === fromId;
+
+      if (!existing) {
+        // A conversation that is not in the list yet needs the server's row
+        reloadSoon();
+        return;
+      }
+
+      const preview =
+        message.type === 'image'
+          ? 'Photo'
+          : message.type === 'audio'
+            ? 'Voice message'
+            : message.text || 'New message';
+
+      setData((prev) => {
+        const row = {
+          ...existing,
+          unreadCount: open ? 0 : (existing.unreadCount || 0) + 1,
+          lastMessage: { text: preview, createdAt: message.createdAt, sender: message.sender },
+        };
+        const chats = [row, ...prev.chats.filter((chat) => String(chat._id) !== fromId)];
+        return {
+          ...prev,
+          chats,
+          unreadTotal: chats.reduce((sum, chat) => sum + (chat.unreadCount || 0), 0),
+        };
+      });
+    },
+    [reloadSoon]
+  );
+
+  // Opening a conversation clears its badge at once, without a round trip.
+  const clearUnread = useCallback((peerId) => {
+    if (!peerId) return;
+    const id = String(peerId);
+    setData((prev) => {
+      if (!prev.chats.some((chat) => String(chat._id) === id && chat.unreadCount)) return prev;
+      const chats = prev.chats.map((chat) =>
+        String(chat._id) === id ? { ...chat, unreadCount: 0 } : chat
+      );
+      return {
+        ...prev,
+        chats,
+        unreadTotal: chats.reduce((sum, chat) => sum + (chat.unreadCount || 0), 0),
+      };
+    });
+  }, []);
 
   // Search people (never by email)
   useEffect(() => {
@@ -90,10 +159,13 @@ export default function Chat() {
     if (!socket) return undefined;
 
     const onNewMessage = (message) => {
-      reloadSoon();
       const fromId = String(message.sender);
-      if (selectedRef.current && fromId === String(selectedRef.current._id)) {
-        socket.emit('mark_read', { from: fromId });
+
+      // Our own messages are already in the list, so only theirs needs work.
+      if (fromId !== String(me?._id)) {
+        const open = selectedRef.current && fromId === String(selectedRef.current._id);
+        if (open) socket.emit('mark_read', { from: fromId });
+        applyIncomingMessage(message);
       }
 
       // The tab is in the background (or the phone screen is off): raise a
@@ -156,7 +228,9 @@ export default function Chat() {
     socket.on('request:declined', onDeclined);
     socket.on('contact:removed', onRemoved);
     socket.on('request:cancelled', onCancelled);
-    socket.on('messages_read', reloadSoon);
+
+    const onRead = ({ by }) => clearUnread(by);
+    socket.on('messages_read', onRead);
 
     return () => {
       socket.off('newMessage', onNewMessage);
@@ -165,9 +239,9 @@ export default function Chat() {
       socket.off('request:declined', onDeclined);
       socket.off('contact:removed', onRemoved);
       socket.off('request:cancelled', onCancelled);
-      socket.off('messages_read', reloadSoon);
+      socket.off('messages_read', onRead);
     };
-  }, [socket, reloadSoon, toast, me?._id]);
+  }, [socket, reloadSoon, toast, me?._id, applyIncomingMessage, clearUnread]);
 
   // The tab title shows how many messages are waiting
   useEffect(() => {
@@ -179,22 +253,26 @@ export default function Chat() {
   }, [data.unreadTotal]);
 
   // Every handler below is stable, so live updates never re-mount the thread
-  const openChat = useCallback((person) => {
-    if (!person?._id) return;
-    setSelected({
-      _id: person._id,
-      name: person.name,
-      username: person.username || '',
-      avatar: person.avatar || '',
-      bio: person.bio || '',
-      isOnline: person.isOnline,
-      lastSeen: person.lastSeen,
-      requestState: person.requestState || 'accepted',
-      requestId: person.requestId || null,
-    });
-    setSearch('');
-    setResults([]);
-  }, []);
+  const openChat = useCallback(
+    (person) => {
+      if (!person?._id) return;
+      clearUnread(person._id);
+      setSelected({
+        _id: person._id,
+        name: person.name,
+        username: person.username || '',
+        avatar: person.avatar || '',
+        bio: person.bio || '',
+        isOnline: person.isOnline,
+        lastSeen: person.lastSeen,
+        requestState: person.requestState || 'accepted',
+        requestId: person.requestId || null,
+      });
+      setSearch('');
+      setResults([]);
+    },
+    [clearUnread]
+  );
 
   const openFromSearch = useCallback(
     (person) => {
@@ -241,12 +319,17 @@ export default function Chat() {
       }
       const updated = {
         ...existing,
+        unreadCount: 0,
         lastMessage: { text: message.text || 'Photo', createdAt: message.createdAt, sender: message.sender },
       };
-      setData((prev) => ({
-        ...prev,
-        chats: [updated, ...prev.chats.filter((c) => c._id !== peerId)],
-      }));
+      setData((prev) => {
+        const chats = [updated, ...prev.chats.filter((c) => c._id !== peerId)];
+        return {
+          ...prev,
+          chats,
+          unreadTotal: chats.reduce((sum, chat) => sum + (chat.unreadCount || 0), 0),
+        };
+      });
     },
     [loadOverview]
   );

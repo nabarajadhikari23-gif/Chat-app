@@ -4,6 +4,7 @@ import api, { getErrorMessage } from '../api/axios.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import Avatar from '../components/Avatar.jsx';
+import { APP_VERSION, BUILD_TIME, reloadLatest } from '../utils/version.js';
 import { prepareImage } from '../utils/image.js';
 import {
   disablePushNotifications,
@@ -18,6 +19,7 @@ const TABS = [
   { id: 'account', label: 'Account' },
   { id: 'privacy', label: 'Privacy' },
   { id: 'sessions', label: 'Devices' },
+  { id: 'about', label: 'About' },
   { id: 'danger', label: 'Delete account' },
 ];
 
@@ -57,6 +59,7 @@ export default function Settings() {
   const [devVerifyUrl, setDevVerifyUrl] = useState('');
   const [alerts, setAlerts] = useState(() => (typeof window === 'undefined' ? 'off' : notificationState()));
   const [alertsBusy, setAlertsBusy] = useState(false);
+  const [updating, setUpdating] = useState(false);
 
   useEffect(() => {
     if (!user) return;
@@ -238,6 +241,14 @@ export default function Settings() {
     navigate('/login', { replace: true, state: { switch: true } });
   };
 
+  const builtOn = BUILD_TIME
+    ? new Date(BUILD_TIME).toLocaleDateString(undefined, {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      })
+    : '';
+
   if (!user) return null;
 
   return (
@@ -285,6 +296,7 @@ export default function Settings() {
           <button className="btn btn-ghost settings-signout" onClick={signOut}>
             Log out
           </button>
+          <span className="settings-version">Version {APP_VERSION}</span>
         </aside>
 
         <main className="settings-main">
@@ -569,6 +581,53 @@ export default function Settings() {
                   with AES-256-GCM before they are written to the database, all traffic is protected
                   by the session cookie (httpOnly) and every request is rate limited.
                 </p>
+              </div>
+            </section>
+          )}
+
+          {tab === 'about' && (
+            <section className="settings-card">
+              <header>
+                <h1>About this app</h1>
+                <p>The version running on this device, and the way to force the newest one.</p>
+              </header>
+
+              <div className="settings-row">
+                <div>
+                  <strong>App version</strong>
+                  <p>
+                    {builtOn ? `Chat ${APP_VERSION}, built ${builtOn}.` : `Chat ${APP_VERSION}.`} The app
+                    picks up a new build when it loads, so this number tells you which copy you have.
+                  </p>
+                </div>
+                <span className="status-pill ok">v{APP_VERSION}</span>
+              </div>
+
+              <div className="settings-row">
+                <div>
+                  <strong>Use it like an app</strong>
+                  <p>
+                    On a phone, open the browser menu and choose “Add to Home Screen” or “Install app”.
+                    It then opens full screen with its own icon.
+                  </p>
+                </div>
+              </div>
+
+              <div className="settings-row">
+                <div>
+                  <strong>Stuck on an old or slow copy?</strong>
+                  <p>Clears the copy saved by the browser and loads the newest version.</p>
+                </div>
+                <button
+                  className="btn btn-secondary btn-sm"
+                  disabled={updating}
+                  onClick={async () => {
+                    setUpdating(true);
+                    await reloadLatest();
+                  }}
+                >
+                  {updating ? 'Reloading…' : 'Reload'}
+                </button>
               </div>
             </section>
           )}

@@ -1,4 +1,4 @@
-import { useRef, useEffect } from 'react';
+import { memo, useRef, useEffect } from 'react';
 import { NavLink } from 'react-router-dom';
 import Avatar from './Avatar.jsx';
 import '../styles/Sidebar.css';
@@ -26,7 +26,7 @@ const TABS = [
   { id: 'contacts', label: 'Contacts' },
 ];
 
-export default function Sidebar({
+function Sidebar({
   me,
   tab,
   onTabChange,
@@ -260,3 +260,7 @@ export default function Sidebar({
     </aside>
   );
 }
+
+// The list only repaints when its own data changes, not every time the page
+// around it renders.
+export default memo(Sidebar);

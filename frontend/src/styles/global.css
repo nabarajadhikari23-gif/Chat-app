@@ -105,6 +105,7 @@
 * { box-sizing: border-box; }
 
 html, body, #root { height: 100%; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 
 body {
   margin: 0;
@@ -393,3 +394,14 @@ body { letter-spacing: -0.004em; }
 
 ::-webkit-scrollbar-thumb { background-color: var(--line-strong); }
 ::-webkit-scrollbar-thumb:hover { background-color: var(--muted); }
+
+/* Phones zoom the whole page in when an input with text smaller than 16px gets
+   focus, which is why Settings looked magnified until it was pinched back out.
+   Keeping form text at 16px on small screens stops that jump. */
+@media (max-width: 820px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
